@@ -62,7 +62,8 @@ function formatCallDuration(ms: number) {
 function voiceClientFromUa(socket: WebSocket): VoiceClient | undefined {
   const ua = socket.userAgent?.toLowerCase() ?? "";
   if (ua.includes("mutualzz-mobile") || ua.includes("expo")) return "mobile";
-  if (ua.includes("electron")) return "desktop";
+  if (ua.includes("mutualzz-desktop") || ua.includes("electron"))
+    return "desktop";
   if (ua) return "web";
   return undefined;
 }
