@@ -145,7 +145,9 @@ export const startTestServer = async () => {
       if (server.exitCode !== null) throw new Error("Server exited");
     } catch (error) {
       await stop();
-      throw new Error(`${String(error)}\n${output.slice(-4000)}`);
+      throw new Error(`${String(error)}\n${output.slice(-4000)}`, {
+        cause: error,
+      });
     }
 
     const request = async (
