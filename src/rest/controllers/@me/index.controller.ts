@@ -59,7 +59,7 @@ import {
 } from "@mutualzz/validators";
 import { eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { BitField, userFlags } from "@mutualzz/bitfield";
 import bcrypt from "bcrypt";
 import { BCRYPT_SALT_ROUNDS } from "@mutualzz/rest/util";
@@ -121,7 +121,7 @@ export default class MeController {
         const isGif = avatarFile.mimetype === "image/gif";
         let buffer: Buffer | Uint8Array = avatarFile.buffer;
 
-        let expressionSharp: sharp.Sharp;
+        let expressionSharp: Sharp;
         if (isGif) {
           expressionSharp = sharp(buffer, {
             animated: true,

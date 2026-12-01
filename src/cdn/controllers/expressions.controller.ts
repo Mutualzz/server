@@ -10,7 +10,7 @@ import { expressionsCache, getCache } from "@mutualzz/cache";
 import { MIME_TYPES } from "@mutualzz/cdn/Constants.ts";
 import { bucketName, s3Client } from "@mutualzz/util";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   expressionsGetParams,
@@ -88,7 +88,7 @@ export default class ExpressionsController {
         );
       }
 
-      let image: sharp.Sharp;
+      let image: Sharp;
       if (willAnimate) image = sharp(sourceBody, { animated: true });
       else image = sharp(sourceBody);
 

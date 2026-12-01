@@ -4,7 +4,7 @@ import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { bucketName, s3Client } from "@mutualzz/util";
 import type { NextFunction, Request, Response } from "express";
 import path from "path";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { MIME_TYPES } from "../Constants";
 import { contentEtag, normalizeFormat } from "../utils";
 import { AVIF_OPTIONS, limitRender, resizeSquare } from "../utils/render";
@@ -78,7 +78,7 @@ export default class AvatarsController {
         throw new HttpException(HttpStatusCode.NotFound, "Avatar not found");
       }
 
-      let image: sharp.Sharp;
+      let image: Sharp;
       if (willAnimate) image = sharp(sourceBody, { animated: true });
       else image = sharp(sourceBody);
 

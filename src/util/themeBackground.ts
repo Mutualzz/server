@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 
 const execFileAsync = promisify(execFile);
 const VIDEO_MAX_WIDTH = 1920;
@@ -68,7 +68,7 @@ export async function uploadThemeBackgroundImage(
   const imageFile = imageFileValidator.parse(file);
   const isGif = imageFile.mimetype === "image/gif";
 
-  let imageSharp: sharp.Sharp;
+  let imageSharp: Sharp;
   if (isGif) imageSharp = sharp(imageFile.buffer, { animated: true });
   else imageSharp = sharp(imageFile.buffer).toFormat("png");
 

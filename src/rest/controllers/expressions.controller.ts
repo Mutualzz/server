@@ -24,7 +24,7 @@ import {
   GetObjectCommand,
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { count, eq } from "drizzle-orm";
 import {
   deleteCache,
@@ -84,7 +84,7 @@ export default class ExpressionsController {
       const isGif = expressionFile.mimetype === "image/gif";
       let buffer: Buffer | Uint8Array = expressionFile.buffer;
 
-      let expressionSharp: sharp.Sharp;
+      let expressionSharp: Sharp;
       if (isGif) {
         expressionSharp = sharp(expressionFile.buffer, {
           animated: true,

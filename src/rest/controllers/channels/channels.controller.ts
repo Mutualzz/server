@@ -35,7 +35,7 @@ import {
 } from "@mutualzz/validators";
 import { and, eq, isNull, max, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, } from "@aws-sdk/client-s3";
 import { BitField, channelFlags } from "@mutualzz/bitfield";
 import { z } from "zod";
@@ -147,7 +147,7 @@ export default class ChannelsController {
         const isGif = iconFile.mimetype === "image/gif";
         let buffer: Buffer | Uint8Array = iconFile.buffer;
 
-        let iconSharp: sharp.Sharp;
+        let iconSharp: Sharp;
         if (isGif) {
           iconSharp = sharp(buffer, {
             animated: true,

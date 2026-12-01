@@ -55,7 +55,7 @@ import {
 } from "@mutualzz/validators";
 import { eq, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import {
   canSpaceUseVanity,
   memberFlags,
@@ -86,7 +86,7 @@ export default class SpacesController {
       if (iconFile) {
         const isGif = iconFile.mimetype === "image/gif";
 
-        let iconSharp: sharp.Sharp;
+        let iconSharp: Sharp;
         if (isGif) iconSharp = sharp(iconFile.buffer, { animated: true });
         else iconSharp = sharp(iconFile.buffer).toFormat("png");
 
@@ -501,7 +501,7 @@ export default class SpacesController {
       } else if (iconFile) {
         const isGif = iconFile.mimetype === "image/gif";
 
-        let iconSharp: sharp.Sharp;
+        let iconSharp: Sharp;
         if (isGif) iconSharp = sharp(iconFile.buffer, { animated: true });
         else iconSharp = sharp(iconFile.buffer).toFormat("png");
 
