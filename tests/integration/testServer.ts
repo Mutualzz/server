@@ -115,6 +115,8 @@ export const startTestServer = async () => {
           POSTMARK_API_KEY: "test",
           BOT_TOKEN: "test",
           GAME_CATALOG_SYNC: "false",
+          MIN_DESKTOP_VERSION: "6.30.0",
+          MIN_MOBILE_VERSION: "typo",
           AWS_ENDPOINT: "http://127.0.0.1:1",
           AWS_BUCKET: "test",
           AWS_ACCESS_KEY: "test",

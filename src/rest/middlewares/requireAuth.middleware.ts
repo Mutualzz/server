@@ -6,6 +6,7 @@ const PUBLIC_ROUTES: { methods: string[]; pattern: RegExp }[] = [
   { methods: ["POST"], pattern: /^\/oauth\/connections\/complete$/i },
   { methods: ["POST"], pattern: /^\/appeals$/i },
   { methods: ["GET"], pattern: /^\/health$/i },
+  { methods: ["GET"], pattern: /^\/client-versions$/i },
   { methods: ["GET"], pattern: /^\/index\/ack$/i },
   { methods: ["GET"], pattern: /^\/invites\/[^/]+$/i },
   { methods: ["GET"], pattern: /^\/games\/(catalog|icon)$/i },
@@ -13,8 +14,7 @@ const PUBLIC_ROUTES: { methods: string[]; pattern: RegExp }[] = [
   { methods: ["GET"], pattern: /^\/applications\/\d+$/i },
   {
     methods: ["GET"],
-    pattern:
-      /^\/users\/[^/]+(\/(profile|recent-activities|connections))?$/i,
+    pattern: /^\/users\/[^/]+(\/(profile|recent-activities|connections))?$/i,
   },
 ];
 

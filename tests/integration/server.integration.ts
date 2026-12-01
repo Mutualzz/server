@@ -42,6 +42,15 @@ before(async () => {
 
 after(() => server?.stop());
 
+test("minimum versions are public and ignore invalid values", async () => {
+  const response = await server.request("GET", "/client-versions");
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, {
+    desktop: { minimum: "6.30.0" },
+    mobile: { minimum: null },
+  });
+});
+
 describe("logging in", () => {
   test("the right password gives a working token", async () => {
     const response = await server.request("GET", "/@me", {
