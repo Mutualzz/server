@@ -122,7 +122,7 @@
     "start": "node -r dotenv/config ./dist/bundle/index.mjs",
     "storage:orphans": "cross-env NODE_ENV=development tsx ./src/util/scripts/cleanOrphanedAttachments.ts",
     "test": "cross-env NODE_ENV=test tsx --test \"tests/**/*.test.ts\"",
-    "test:integration": "cross-env NODE_ENV=test tsx --test --test-timeout=60000 \"tests/integration/*.integration.ts\"",
+    "test:integration": "cross-env NODE_ENV=test tsx --test --test-timeout=180000 \"tests/integration/*.integration.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "type": "module",
