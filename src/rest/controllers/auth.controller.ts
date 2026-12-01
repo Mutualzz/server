@@ -162,7 +162,7 @@ export default class AuthController {
       if (!user)
         throw new HttpException(
           HttpStatusCode.BadRequest,
-          "Invalid credentials",
+          "Invalid username or password",
           [
             {
               path: "password",
