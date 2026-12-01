@@ -1,4 +1,5 @@
 import { permissionFlags, roleFlags } from "@mutualzz/bitfield";
+import { connect } from "amqplib";
 import bcrypt from "bcrypt";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -79,13 +80,10 @@ export const startTestServer = async () => {
       return true;
     });
     await waitFor("RabbitMQ", async () => {
-      docker(
-        "exec",
-        rabbit.id,
-        "rabbitmq-diagnostics",
-        "-q",
-        "check_port_connectivity",
+      const connection = await connect(
+        `amqp://guest:guest@127.0.0.1:${rabbit.port}`,
       );
+      await connection.close();
       return true;
     });
     await migrate(drizzle(pool), {
