@@ -82,7 +82,11 @@ export const bridgeMinecraftServersTable = pgTable(
       .references(() => bridgesTable.id, { onDelete: "cascade" }),
     serverId: text().notNull(),
     displayName: text().notNull(),
+    inventorySync: boolean().notNull().default(true),
+    remoteModeration: boolean().notNull().default(false),
     remoteInventoryEdit: boolean().notNull().default(false),
+    banCommand: text().notNull().default("ban {name} {reason}"),
+    unbanCommand: text().notNull().default("pardon {name}"),
     lastSeenAt: timestamp({ withTimezone: true, mode: "date" }),
     createdAt: timestamp({ withTimezone: true, mode: "date" })
       .notNull()

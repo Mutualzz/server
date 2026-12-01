@@ -120,6 +120,7 @@
     "lint": "eslint src",
     "prestart": "pnpm build",
     "start": "node -r dotenv/config ./dist/bundle/index.mjs",
+    "storage:orphans": "cross-env NODE_ENV=development tsx ./src/util/scripts/cleanOrphanedAttachments.ts",
     "typecheck": "tsc --noEmit"
   },
   "type": "module",

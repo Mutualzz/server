@@ -1,4 +1,3 @@
-import type { Channel } from "amqplib";
 import type WS from "ws";
 import type { Codec } from "./Codec";
 import type { Compressor } from "./Compressor";
@@ -14,10 +13,6 @@ export interface MemberListWindow {
 }
 
 export interface WebSocket extends WS {
-  listenOptions: {
-    acknowledge: boolean;
-    channel?: Channel & { queues?: unknown; ch?: number };
-  };
   version: number;
   userId?: string;
   sessionId: string;
@@ -41,4 +36,7 @@ export interface WebSocket extends WS {
   presences?: Map<string, Set<string>>;
   presenceSubs?: Set<string>;
   userSubscriptions?: Record<string, () => unknown>;
+  spaceChannels?: Map<string, Set<string>>;
+  hiddenChannels?: Map<string, Set<string>>;
+  restSessionId?: string;
 }

@@ -18,12 +18,13 @@ import {
   validateStaffSupportTicketsQuery,
   validateSupportTicketParams,
 } from "@mutualzz/validators";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
   loadTicketDetail,
   notifyUserOfStaffReply,
   supportUserColumns,
+  ticketsBefore,
 } from "./support.controller.ts";
 
 export default class StaffSupportController {
@@ -37,12 +38,15 @@ export default class StaffSupportController {
       const conditions = [];
       if (status) conditions.push(eq(supportTicketsTable.status, status));
       if (category) conditions.push(eq(supportTicketsTable.category, category));
-      if (before) conditions.push(lt(supportTicketsTable.id, BigInt(before)));
+      if (before) conditions.push(await ticketsBefore(before));
 
       const tickets = await execNormalizedMany<APISupportTicket>(
         db.query.supportTicketsTable.findMany({
           where: conditions.length ? and(...conditions) : undefined,
-          orderBy: desc(supportTicketsTable.lastMessageAt),
+          orderBy: [
+            desc(supportTicketsTable.lastMessageAt),
+            desc(supportTicketsTable.id),
+          ],
           limit,
           with: {
             user: { columns: supportUserColumns },
@@ -75,6 +79,8 @@ export default class StaffSupportController {
 
   static async update(req: Request, res: Response, next: NextFunction) {
     try {
+      requireStaff(req.user);
+
       const { ticketId } = validateSupportTicketParams.parse(req.params);
       const { status, assignedToId } =
         validateStaffSupportTicketUpdateBody.parse(req.body);

@@ -15,11 +15,11 @@ import {
   ilike,
   inArray,
   lte,
-  or,
   sql,
   type SQL,
 } from "drizzle-orm";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
+import { bigintArray } from "./bigintArray";
 import { isSnowflakeIdentifier, resolveUserIdentifier } from "./Helpers";
 import { Snowflake } from "./Snowflake";
 
@@ -69,29 +69,28 @@ function parseSearchDateStart(value: string): Date | null {
   return loose.isValid() ? loose.toDate() : null;
 }
 
+const hasAttachments = sql`${messagesTable.attachments} <> '[]'::jsonb`;
+
 function hasFilterCondition(filter: MessageSearchHasFilter): SQL {
   switch (filter) {
     case "link":
-      return or(
-        sql`jsonb_array_length(${messagesTable.codedLinks}) > 0`,
-        sql`${messagesTable.content} ~* 'https?://'`,
-      )!;
+      return sql`(${messagesTable.codedLinks} <> '[]'::jsonb or ${messagesTable.content} ~* 'https?://')`;
     case "embed":
-      return sql`jsonb_array_length(${messagesTable.embeds}) > 0`;
+      return sql`${messagesTable.embeds} <> '[]'::jsonb`;
     case "file":
-      return sql`jsonb_array_length(${messagesTable.attachments}) > 0`;
+      return hasAttachments;
     case "image":
-      return sql`exists (
+      return sql`(${hasAttachments} and exists (
         select 1 from jsonb_array_elements(${messagesTable.attachments}) elem
         where elem->>'contentType' like 'image/%'
-      )`;
+      ))`;
     case "video":
-      return sql`exists (
+      return sql`(${hasAttachments} and exists (
         select 1 from jsonb_array_elements(${messagesTable.attachments}) elem
         where elem->>'contentType' like 'video/%'
-      )`;
+      ))`;
     case "sticker":
-      return sql`cardinality(${messagesTable.expressionIds}) > 0`;
+      return sql`${messagesTable.expressionIds} <> '{}'::bigint[]`;
   }
 }
 
@@ -249,6 +248,33 @@ export async function buildMessageSearchWhere(
   }
 
   return conditions;
+}
+
+export function searchesByContentType(rawQuery: string): boolean {
+  return parseMessageSearchQuery(rawQuery).has.length > 0;
+}
+
+export async function findNewestMatchesPerChannel(
+  channelIds: bigint[],
+  conditions: SQL[],
+  limit: number,
+): Promise<bigint[]> {
+  const matches = await db.execute<{ id: bigint }>(sql`
+    select newest.id
+    from unnest(${bigintArray(channelIds.map(String))}) as searched("channelId")
+    cross join lateral (
+      select ${messagesTable.id} as id
+      from ${messagesTable}
+      where ${messagesTable.channelId} = searched."channelId"
+      and ${and(...conditions)}
+      order by ${messagesTable.id} desc
+      limit ${limit}
+    ) newest
+    order by newest.id desc
+    limit ${limit}
+  `);
+
+  return matches.rows.map(({ id }) => id);
 }
 
 export function combineMessageSearchWhere(conditions: SQL[]): SQL | undefined {

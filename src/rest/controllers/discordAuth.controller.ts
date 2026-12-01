@@ -34,6 +34,7 @@ import {
   BCRYPT_SALT_ROUNDS,
   createSession,
   generateSessionToken,
+  restoreAccountForLogin,
 } from "../util";
 import {
   discordAuthorizeUrl,
@@ -46,9 +47,18 @@ import {
   type DiscordAuthPurpose,
   type DiscordUser,
 } from "../../util/discordApi.ts";
-import { isProfileConfigured } from "../../util/profileAssets.ts";
+import {
+  ensureProfileImage,
+  isProfileConfigured,
+} from "../../util/profileAssets.ts";
 import { frontendOrigin } from "../../util/connections/shared.ts";
+import {
+  createOAuthState,
+  matchesVerifier,
+  outdatedClientError,
+} from "../../util/oauthState.ts";
 import { createDiscordImportGrant } from "@mutualzz/util/DiscordImport.ts";
+import { userFlags } from "@mutualzz/bitfield";
 
 const OAUTH_STATE_TTL = 600;
 const PENDING_SIGNUP_TTL = 900;
@@ -66,11 +76,17 @@ function discordRedirectUri() {
 }
 
 async function storeOAuthState(
-  client: string,
+  req: Request,
   linkUserId: string | null,
   purpose: DiscordAuthPurpose = "auth",
 ) {
-  const state = crypto.randomBytes(24).toString("hex");
+  const requestedClient = String(req.query.client ?? "web");
+  const isApp = requestedClient === "desktop" || requestedClient === "mobile";
+  const client = isApp ? requestedClient : "web";
+  const isBound = !isApp || req.query.verify === "1";
+  if (!isBound && linkUserId) throw outdatedClientError();
+
+  const { state, verifier, verifierHash } = createOAuthState(isApp && isBound);
   await redis.set(
     `discord:oauth:${state}`,
     JSON.stringify({
@@ -78,29 +94,41 @@ async function storeOAuthState(
       client,
       purpose,
       createdAt: Date.now(),
+      verifierHash: isBound ? verifierHash : undefined,
     }),
     "EX",
     OAUTH_STATE_TTL,
   );
-  return state;
+
+  return {
+    url: discordAuthorizeUrl(state, discordRedirectUri(), purpose),
+    ...(isBound && { state, verifier }),
+  };
 }
 
 async function processOAuthCallback(
   code: string,
   state: string,
+  verifier: string | undefined,
 ): Promise<DiscordOAuthResult> {
-  const rawState = await redis.get(`discord:oauth:${state}`);
+  const rawState = await redis.getdel(`discord:oauth:${state}`);
   if (!rawState) {
     throw new HttpException(HttpStatusCode.BadRequest, "OAuth state expired");
   }
 
-  await redis.del(`discord:oauth:${state}`);
   const parsed = JSON.parse(rawState) as {
     link: string | null;
     client: string;
     purpose?: DiscordAuthPurpose;
     createdAt?: number;
+    verifierHash?: string;
   };
+
+  const mustVerify =
+    Boolean(parsed.verifierHash || parsed.link) || parsed.client === "web";
+  if (mustVerify && !matchesVerifier(parsed.verifierHash, verifier)) {
+    throw new HttpException(HttpStatusCode.BadRequest, "OAuth state expired");
+  }
 
   const tokens = await exchangeDiscordCode(code, discordRedirectUri());
 
@@ -165,6 +193,8 @@ async function processOAuthCallback(
   }
 
   if (existingByDiscord) {
+    await restoreAccountForLogin(existingByDiscord);
+
     const token = generateSessionToken(existingByDiscord.id.toString());
     const sessionId = generateSessionId();
     await createSession(token, existingByDiscord.id.toString(), sessionId);
@@ -194,6 +224,7 @@ async function processOAuthCallback(
       discordUser,
       bio: profile.bio ?? null,
       client: parsed.client,
+      verifierHash: parsed.verifierHash,
     }),
     "EX",
     PENDING_SIGNUP_TTL,
@@ -205,32 +236,30 @@ async function processOAuthCallback(
 async function uploadDiscordImage(
   userId: string,
   url: string,
-  folder: "avatars" | "banners",
+  kind: "avatar" | "banner",
 ) {
   const res = await fetch(url);
   if (!res.ok) return null;
 
   const buffer = Buffer.from(await res.arrayBuffer());
   const isGif = url.includes(".gif");
-  let body: Buffer | Uint8Array = buffer;
   const ext = isGif ? "gif" : "png";
   const contentType = isGif ? "image/gif" : "image/png";
+  const body = isGif ? buffer : await sharp(buffer).png().toBuffer();
 
-  if (!isGif && folder === "avatars") {
-    body = await sharp(buffer).png().toBuffer();
-  }
+  if (kind === "banner") return ensureProfileImage(userId, body, isGif);
 
   const hash = generateHash(body, isGif);
   await s3Client.send(
     new PutObjectCommand({
       Bucket: bucketName,
       Body: body,
-      Key: `${folder}/${userId}/${hash}.${ext}`,
+      Key: `avatars/${userId}/${hash}.${ext}`,
       ContentType: contentType,
     }),
   );
 
-  return isGif ? `a_${hash}` : hash;
+  return hash;
 }
 
 async function refreshLinkedUserState(userId: string) {
@@ -252,7 +281,7 @@ async function refreshLinkedUserState(userId: string) {
         emitEvent({
           event: "UserUpdate",
           user_id: userId,
-          data: publicUser,
+          data: updatedUser,
         }),
       meta: { userId },
     },
@@ -296,11 +325,11 @@ async function importDiscordProfile(
   // Discord only fills empty fields, it never replaces what the user set
   const avatarHash =
     avatarUrl && !existingUser?.avatar
-      ? await uploadDiscordImage(userId, avatarUrl, "avatars")
+      ? await uploadDiscordImage(userId, avatarUrl, "avatar")
       : null;
   const bannerHash =
     bannerUrl && !existing?.banner
-      ? await uploadDiscordImage(userId, bannerUrl, "banners")
+      ? await uploadDiscordImage(userId, bannerUrl, "banner")
       : null;
 
   if (avatarHash) {
@@ -347,9 +376,7 @@ async function importDiscordProfile(
 export default class DiscordAuthController {
   static async createStartUrl(req: Request, res: Response, next: NextFunction) {
     try {
-      const client = String(req.query.client ?? "web");
-      const state = await storeOAuthState(client, null);
-      res.json({ url: discordAuthorizeUrl(state, discordRedirectUri()) });
+      res.json(await storeOAuthState(req, null));
     } catch (error) {
       next(error);
     }
@@ -357,8 +384,8 @@ export default class DiscordAuthController {
 
   static async exchange(req: Request, res: Response, next: NextFunction) {
     try {
-      const { code, state } = validateDiscordExchange.parse(req.body);
-      const result = await processOAuthCallback(code, state);
+      const { code, state, verifier } = validateDiscordExchange.parse(req.body);
+      const result = await processOAuthCallback(code, state, verifier);
       res.json(result);
     } catch (error) {
       next(error);
@@ -367,7 +394,7 @@ export default class DiscordAuthController {
 
   static async complete(req: Request, res: Response, next: NextFunction) {
     try {
-      const { pendingId, username, dateOfBirth, globalName } =
+      const { pendingId, verifier, username, dateOfBirth, globalName } =
         validateDiscordComplete.parse(req.body);
 
       const raw = await redis.get(`discord:pending:${pendingId}`);
@@ -378,11 +405,21 @@ export default class DiscordAuthController {
         );
       }
 
-      await redis.del(`discord:pending:${pendingId}`);
       const pending = JSON.parse(raw) as {
         discordUser: DiscordUser;
         bio: string | null;
+        verifierHash?: string;
       };
+
+      if (
+        pending.verifierHash &&
+        !matchesVerifier(pending.verifierHash, verifier)
+      ) {
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Signup session expired",
+        );
+      }
 
       const discordUser = pending.discordUser;
       const discordId = BigInt(discordUser.id);
@@ -398,13 +435,14 @@ export default class DiscordAuthController {
       });
 
       if (taken) {
+        const usernameTaken = taken.username === username;
         throw new HttpException(
           HttpStatusCode.BadRequest,
-          "Account already exists",
+          usernameTaken ? "Username already exists" : "Account already exists",
         );
       }
 
-      if (!discordUser.email) {
+      if (!discordUser.email || !discordUser.verified) {
         throw new HttpException(
           HttpStatusCode.BadRequest,
           "Discord account must have a verified email",
@@ -438,6 +476,7 @@ export default class DiscordAuthController {
               },
               dateOfBirth,
               discordId,
+              flags: userFlags.Verified,
             })
             .returning()
             .then((rows) => (rows.length ? rows[0] : null)),
@@ -450,10 +489,13 @@ export default class DiscordAuthController {
           );
         }
 
-        await tx.insert(userSettingsTable).values({ userId: BigInt(user.id) });
+        await tx
+          .insert(userSettingsTable)
+          .values({ userId: BigInt(user.id), onboardingStep: "profile" });
         return user;
       });
 
+      await redis.del(`discord:pending:${pendingId}`);
       await importDiscordProfile(newUser.id, discordUser, pending.bio);
 
       const token = generateSessionToken(newUser.id);
@@ -473,10 +515,7 @@ export default class DiscordAuthController {
         throw new HttpException(HttpStatusCode.Unauthorized, "Unauthorized");
       }
 
-      const client = String(req.query.client ?? "web");
-      const state = await storeOAuthState(client, user.id);
-
-      res.json({ url: discordAuthorizeUrl(state, discordRedirectUri()) });
+      res.json(await storeOAuthState(req, user.id));
     } catch (error) {
       next(error);
     }
@@ -493,12 +532,7 @@ export default class DiscordAuthController {
         throw new HttpException(HttpStatusCode.Unauthorized, "Unauthorized");
       }
 
-      const client = String(req.query.client ?? "web");
-      const state = await storeOAuthState(client, user.id, "import");
-
-      res.json({
-        url: discordAuthorizeUrl(state, discordRedirectUri(), "import"),
-      });
+      res.json(await storeOAuthState(req, user.id, "import"));
     } catch (error) {
       next(error);
     }

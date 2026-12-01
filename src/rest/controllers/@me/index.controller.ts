@@ -10,6 +10,7 @@ import {
   db,
   staffActionsTable,
   toPublicUser,
+  toSelfUser,
   userSettingsTable,
   usersTable,
 } from "@mutualzz/database";
@@ -43,7 +44,7 @@ import {
   normalizeUserSettings,
 } from "@mutualzz/types";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
-import { PresenceService } from "@mutualzz/gateway/presence/Presence.service";
+import { PresenceRemote } from "@mutualzz/gateway/Remote";
 import {
   imageFileValidator,
   validateChangePassword,
@@ -72,7 +73,7 @@ import { z } from "zod";
 export default class MeController {
   static async update(req: Request, res: Response, next: NextFunction) {
     try {
-      const { user } = req;
+      const user = structuredClone(req.user);
 
       const { avatar, defaultAvatar, globalName } = validateMeUpdate.parse(
         req.body ?? {},
@@ -296,17 +297,15 @@ export default class MeController {
         user.accentColor = defaultAvatar.color ?? genRandColor();
       }
 
-      user.createdAt = new Date(user.createdAt);
-      user.updatedAt = new Date();
-
-      const { discordId: _discordId, ...userUpdate } = user;
-
       const newUser = await execNormalized<APIPrivateUser | null>(
         db
           .update(usersTable)
           .set({
-            ...userUpdate,
-            id: BigInt(user.id),
+            globalName: user.globalName,
+            avatar: user.avatar,
+            accentColor: user.accentColor,
+            previousAvatars: user.previousAvatars,
+            defaultAvatar: user.defaultAvatar,
           })
           .where(eq(usersTable.id, BigInt(user.id)))
           .returning()
@@ -319,7 +318,7 @@ export default class MeController {
           "Failed to update user",
         );
 
-      res.status(HttpStatusCode.Success).json(toPublicUser(newUser));
+      res.status(HttpStatusCode.Success).json(toSelfUser(newUser));
 
       fireAndForgetAll([
         {
@@ -394,7 +393,7 @@ export default class MeController {
       res.status(HttpStatusCode.Success).json(normalized);
 
       if (!normalized.shareActivity) {
-        void PresenceService.clearAllMinecraftBridgeActivities(user.id).catch(
+        void PresenceRemote.clearAllMinecraftBridgeActivities(user.id).catch(
           () => null,
         );
       }
@@ -483,7 +482,7 @@ export default class MeController {
           "Failed to verify email",
         );
 
-      res.status(HttpStatusCode.Success).json(toPublicUser(updatedUser));
+      res.status(HttpStatusCode.Success).json(toSelfUser(updatedUser));
 
       fireAndForgetAll([
         {
@@ -605,7 +604,7 @@ export default class MeController {
           "Failed to change email",
         );
 
-      res.status(HttpStatusCode.Success).json(toPublicUser(updatedUser));
+      res.status(HttpStatusCode.Success).json(toSelfUser(updatedUser));
 
       fireAndForgetAll([
         {
@@ -708,7 +707,7 @@ export default class MeController {
           "Failed to change password",
         );
 
-      res.status(HttpStatusCode.Success).json(toPublicUser(updatedUser));
+      res.status(HttpStatusCode.Success).json(toSelfUser(updatedUser));
 
       fireAndForgetAll([
         {
@@ -794,7 +793,12 @@ export default class MeController {
           "Failed to change email",
         );
 
-      res.status(HttpStatusCode.Success).json(toPublicUser(updatedUser));
+      await redis.del(
+        `emailVerify:${user.id}`,
+        `emailVerifyCooldown:${user.id}`,
+      );
+
+      res.status(HttpStatusCode.Success).json(toSelfUser(updatedUser));
 
       fireAndForgetAll([
         {
@@ -968,6 +972,18 @@ export default class MeController {
 
       await revokeAllSessions(user.id);
 
+      fireAndForgetAll([
+        {
+          label: "event:UserForceLogout (me.changePassword)",
+          run: () =>
+            emitEvent({
+              event: "UserForceLogout",
+              user_id: user.id,
+              data: {},
+            }),
+        },
+      ]);
+
       res.status(HttpStatusCode.Success).json({
         success: true,
       });
@@ -1065,7 +1081,7 @@ export default class MeController {
 
       await db
         .update(usersTable)
-        .set({ flags: newFlags })
+        .set({ flags: newFlags, deletionScheduledAt: new Date() })
         .where(eq(usersTable.id, BigInt(user.id)))
         .execute();
 
@@ -1074,7 +1090,7 @@ export default class MeController {
         actorId: BigInt(user.id),
         targetId: BigInt(user.id),
         action: "user.delete" satisfies StaffActionType,
-        reason: "Self-deleted account",
+        reason: "Self-deleted account, erasure scheduled",
       });
 
       await Promise.all([
@@ -1123,7 +1139,7 @@ export default class MeController {
         throw new HttpException(HttpStatusCode.Unauthorized, "Unauthorized");
       }
 
-      res.status(HttpStatusCode.Success).json(toPublicUser(req.user));
+      res.status(HttpStatusCode.Success).json(toSelfUser(req.user));
     } catch (err) {
       next(err);
     }

@@ -34,6 +34,28 @@ import {
   onReminderSet,
 } from "./Reminders.ts";
 import { onSpaceMemberProfileUpdate } from "./SpaceMemberProfile.ts";
+import { onPartnerApplicationSubmit, onSpaceVanityGet } from "./SpaceVanity.ts";
+import {
+  onStaffApplicationList,
+  onStaffApplicationReview,
+} from "./StaffApplications.ts";
+import { onStaffQueueCounts } from "./StaffQueues.ts";
+import {
+  onStaffActionList,
+  onStaffActorList,
+  onStaffReportList,
+  onStaffSpaceNoteAdd,
+  onStaffSpaceNoteList,
+} from "./StaffRecords.ts";
+import {
+  onStaffSpaceActionList,
+  onStaffSpaceDelete,
+  onStaffSpaceFlagSet,
+  onStaffSpaceGet,
+  onStaffSpaceList,
+  onStaffSpaceLockdownSet,
+  onStaffSpaceVanitySet,
+} from "./StaffSpaces.ts";
 import {
   onScheduledMessageDelete,
   onScheduledMessageEdit,
@@ -50,6 +72,10 @@ import {
 } from "./Mentions.ts";
 import { onDiscordImportExecute } from "./DiscordImport.ts";
 import { onRequestSpaceMembers } from "./RequestSpaceMembers.ts";
+import { onBridgeServerRemove } from "./BridgeServerRemove.ts";
+import { onBridgeServerSettings } from "./BridgeServerSettings.ts";
+import { onBridgeSetupCode, onBridgeSetupRedeem } from "./BridgeSetup.ts";
+import { onOnboardingUpdate } from "./Onboarding.ts";
 
 export type OPCodeHandler = (this: WebSocket, data: GatewayPayload) => unknown;
 
@@ -91,4 +117,26 @@ export default {
   [GatewayOpcodes.MentionClearAll]: onMentionClearAll,
   [GatewayOpcodes.DiscordImportExecute]: onDiscordImportExecute,
   [GatewayOpcodes.RequestSpaceMembers]: onRequestSpaceMembers,
+  [GatewayOpcodes.BridgeSetupCode]: onBridgeSetupCode,
+  [GatewayOpcodes.BridgeSetupRedeem]: onBridgeSetupRedeem,
+  [GatewayOpcodes.BridgeServerRemove]: onBridgeServerRemove,
+  [GatewayOpcodes.BridgeServerSettings]: onBridgeServerSettings,
+  [GatewayOpcodes.StaffSpaceList]: onStaffSpaceList,
+  [GatewayOpcodes.StaffSpaceFlagSet]: onStaffSpaceFlagSet,
+  [GatewayOpcodes.StaffSpaceGet]: onStaffSpaceGet,
+  [GatewayOpcodes.StaffSpaceActionList]: onStaffSpaceActionList,
+  [GatewayOpcodes.StaffSpaceLockdownSet]: onStaffSpaceLockdownSet,
+  [GatewayOpcodes.StaffSpaceDelete]: onStaffSpaceDelete,
+  [GatewayOpcodes.StaffQueueCounts]: onStaffQueueCounts,
+  [GatewayOpcodes.StaffSpaceVanitySet]: onStaffSpaceVanitySet,
+  [GatewayOpcodes.StaffSpaceNoteList]: onStaffSpaceNoteList,
+  [GatewayOpcodes.StaffSpaceNoteAdd]: onStaffSpaceNoteAdd,
+  [GatewayOpcodes.StaffReportList]: onStaffReportList,
+  [GatewayOpcodes.StaffActionList]: onStaffActionList,
+  [GatewayOpcodes.StaffActorList]: onStaffActorList,
+  [GatewayOpcodes.SpaceVanityGet]: onSpaceVanityGet,
+  [GatewayOpcodes.PartnerApplicationSubmit]: onPartnerApplicationSubmit,
+  [GatewayOpcodes.StaffApplicationList]: onStaffApplicationList,
+  [GatewayOpcodes.StaffApplicationReview]: onStaffApplicationReview,
+  [GatewayOpcodes.OnboardingUpdate]: onOnboardingUpdate,
 } as unknown as Record<keyof typeof GatewayOpcodes, OPCodeHandler>;

@@ -6,9 +6,13 @@ import type {
 } from "@mutualzz/types";
 import { InviteType } from "@mutualzz/types";
 import { execNormalized, publicUserColumns } from "@mutualzz/util";
+import {
+  findVanityInvite,
+  type VanityInvite,
+} from "@mutualzz/util/vanityInvites";
 import { count, eq } from "drizzle-orm";
 
-const INVITE_CODE_PATTERN = "[A-Za-z0-9_-]{8,}";
+const INVITE_CODE_PATTERN = "[A-Za-z0-9_-]{3,}";
 
 export const inviteUrlPattern = new RegExp(
   `(?:https?:\\/\\/)?(?:www\\.)?(?:mutualzz\\.com|localhost:\\d+)\\/invite\\/(${INVITE_CODE_PATTERN})|` +
@@ -36,8 +40,8 @@ export function stripInviteUrlsFromContent(
   let result = content;
   for (const code of embeddedCodes) {
     const codePattern = new RegExp(
-      `(?:https?:\\/\\/)?(?:www\\.)?(?:mutualzz\\.com|localhost:\\d+)\\/invite\\/${code}|` +
-        `mutualzz:\\/\\/invite\\/${code}`,
+      `(?:(?:https?:\\/\\/)?(?:www\\.)?(?:mutualzz\\.com|localhost:\\d+)\\/invite\\/|` +
+        `mutualzz:\\/\\/invite\\/)${code}(?![A-Za-z0-9_-])`,
       "gi",
     );
     result = result.replace(codePattern, "");
@@ -59,21 +63,22 @@ export async function mergeCodedLinksFromContent(
   for (const code of extractInviteCodesFromContent(content ?? "")) {
     if (seen.has(code)) continue;
 
-    const invite = await execNormalized<APIInvite>(
-      db.query.invitesTable.findFirst({
-        columns: { code: true, type: true, expiresAt: true },
-        where: eq(invitesTable.code, code),
-      }),
-    );
+    const invite =
+      (await execNormalized<APIInvite>(
+        db.query.invitesTable.findFirst({
+          columns: { code: true, type: true, expiresAt: true },
+          where: eq(invitesTable.code, code),
+        }),
+      )) ?? (await findVanityInvite(code));
 
-    if (!invite) continue;
+    if (!invite || seen.has(invite.code)) continue;
     if (invite.expiresAt && new Date(invite.expiresAt) <= new Date()) continue;
 
     merged.push({
       type: invite.type,
       code: invite.code,
     });
-    seen.add(code);
+    seen.add(invite.code);
   }
 
   return merged;
@@ -82,16 +87,17 @@ export async function mergeCodedLinksFromContent(
 async function hydrateSpaceCodedLink(
   link: APICodedLinkInput,
 ): Promise<APICodedLink | null> {
-  const invite = await execNormalized<APIInvite>(
-    db.query.invitesTable.findFirst({
-      with: {
-        space: true,
-        channel: { columns: { id: true, name: true, type: true } },
-        inviter: { columns: publicUserColumns },
-      },
-      where: eq(invitesTable.code, link.code),
-    }),
-  );
+  const invite: (VanityInvite & Partial<APIInvite>) | null =
+    (await execNormalized<APIInvite>(
+      db.query.invitesTable.findFirst({
+        with: {
+          space: true,
+          channel: { columns: { id: true, name: true, type: true } },
+          inviter: { columns: publicUserColumns },
+        },
+        where: eq(invitesTable.code, link.code),
+      }),
+    )) ?? (await findVanityInvite(link.code));
 
   if (!invite || invite.type !== InviteType.Space) return null;
   if (invite.expiresAt && new Date(invite.expiresAt) <= new Date()) return null;

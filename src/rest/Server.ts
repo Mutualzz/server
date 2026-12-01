@@ -14,14 +14,18 @@ import SentryController from "./controllers/sentry.controller";
 import { logger } from "./Logger";
 import authMiddleware from "./middlewares/auth.middleware";
 import errorMiddleware from "./middlewares/error.middleware";
+import requireAuthMiddleware from "./middlewares/requireAuth.middleware";
 import { DEFAULT_PORT, MAX_FILE_SIZE_BYTES } from "./util";
 import type { LogLevel } from "@mutualzz/logger";
 import {
   checkArachnid,
+  detectMediaType,
   isFontBuffer,
   reportToNCMEC,
   validateAttachment,
 } from "@mutualzz/util/contentSafety";
+import { createLimiter, getClientIp } from "@mutualzz/util";
+import { closeHttpServer } from "@mutualzz/util/closeHttpServer";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import type { NextFunction, Request, Response } from "express";
 
@@ -83,21 +87,24 @@ export const scanUploads = async (
           new HttpException(HttpStatusCode.BadRequest, "File type not allowed"),
         );
 
-      const isMedia =
+      const isDeclaredMedia =
         file.mimetype.startsWith("image/") ||
         file.mimetype.startsWith("video/") ||
         file.mimetype.startsWith("audio/");
+      const mediaType =
+        detectMediaType(file.buffer) ??
+        (isDeclaredMedia ? file.mimetype : null);
 
-      if (!isMedia) continue;
+      if (!mediaType) continue;
 
-      const arachnidMatch = await checkArachnid(file.buffer, file.mimetype);
+      const arachnidMatch = await checkArachnid(file.buffer, mediaType);
 
       if (arachnidMatch) {
         reportToNCMEC({
           userId: user.id,
           username: user.username,
           email: user.email,
-          ipAddress: req.ip ?? "unknown",
+          ipAddress: getClientIp(req) ?? "unknown",
           uploadedAt,
           buffer: file.buffer,
           filename: file.originalname,
@@ -138,9 +145,8 @@ export class Server {
   }
 
   async stop() {
-    this.http.close(() => {
-      logger.info(`Server is stopped`);
-    });
+    await closeHttpServer(this.http);
+    logger.info(`Server is stopped`);
   }
 
   private initLoggerMiddleware() {
@@ -161,12 +167,7 @@ export class Server {
 
         const status = res.statusCode;
 
-        const ip =
-          (req.headers["x-forwarded-for"] as string | undefined)?.split(
-            ",",
-          )[0] ||
-          req.socket.remoteAddress ||
-          "-";
+        const ip = getClientIp(req) ?? "-";
 
         const contentLength = res.getHeader("content-length") || 0;
 
@@ -231,6 +232,7 @@ export class Server {
 
     this.app.post(
       `/sentry`,
+      createLimiter(60_000, 120),
       bodyParser.raw({
         type: () => true,
         limit: "16mb",
@@ -308,6 +310,7 @@ export class Server {
     this.initSentry();
     this.initMiddlewares();
     this.initLoggerMiddleware();
+    this.app.use(requireAuthMiddleware);
     await this.initRoutes();
     this.initErrorHandling();
   }

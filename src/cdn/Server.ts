@@ -1,4 +1,6 @@
 import type { LogLevel } from "@mutualzz/logger";
+import { getClientIp } from "@mutualzz/util";
+import { closeHttpServer } from "@mutualzz/util/closeHttpServer";
 import bodyParser from "body-parser";
 import cors from "cors";
 import express, { Router } from "express";
@@ -35,9 +37,8 @@ export class Server {
   }
 
   async stop() {
-    this.http.close(() => {
-      logger.info(`Server is stopped`);
-    });
+    await closeHttpServer(this.http);
+    logger.info(`Server is stopped`);
   }
 
   private initLoggerMiddleware() {
@@ -58,12 +59,7 @@ export class Server {
 
         const status = res.statusCode;
 
-        const ip =
-          (req.headers["x-forwarded-for"] as string | undefined)?.split(
-            ",",
-          )[0] ||
-          req.socket.remoteAddress ||
-          "-";
+        const ip = getClientIp(req) ?? "-";
 
         const contentLength = res.getHeader("content-length") || 0;
 

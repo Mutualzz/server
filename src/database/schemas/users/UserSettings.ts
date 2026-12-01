@@ -8,7 +8,7 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 import { usersTable } from "./User";
-import type { ClientPreferences } from "@mutualzz/types";
+import type { ClientPreferences, OnboardingStep } from "@mutualzz/types";
 
 export const dmPrivacyEnum = pgEnum("dm_privacy", [
   "everyone",
@@ -52,6 +52,8 @@ export const userSettingsTable = pgTable("user_settings", {
 
   lastSeenChangelogId: bigint({ mode: "bigint" }),
   mentionsClearedBefore: bigint({ mode: "bigint" }),
+
+  onboardingStep: text().$type<OnboardingStep>(),
 
   whoCanDm: dmPrivacyEnum().notNull().default("everyone"),
   profileVisibility: profileVisibilityEnum().notNull().default("everyone"),

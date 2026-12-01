@@ -7,7 +7,7 @@ export interface RateLimitBucket {
 
 export function checkGlobalRateLimit(
     socket: WebSocket,
-    limit = 120,
+    limit = 1200,
     window = 60_000,
 ): boolean {
     const key = `${socket.sessionId}:global`;

@@ -3,6 +3,7 @@ import {
   bridgesTable,
   db,
   minecraftLinksTable,
+  spaceBansTable,
   spaceMembersTable,
 } from "@mutualzz/database";
 import {
@@ -63,6 +64,48 @@ export const userCanAccessBridge = async (
   isBridgeMember: boolean,
 ) => Boolean(await bridgeRoleForUser(userId, bridge, isBridgeMember));
 
+export const userCanAccessBridgeById = async (
+  userId: string | bigint,
+  bridgeId: string,
+) => {
+  const bridge = await db.query.bridgesTable.findFirst({
+    where: eq(bridgesTable.id, BigInt(bridgeId)),
+  });
+  if (!bridge) return false;
+  return userCanAccessBridge(
+    userId,
+    bridge,
+    await isBridgeMember(bridge.id, userId),
+  );
+};
+
+export const handleSpaceMemberRemoved = async (
+  spaceId: string,
+  userId: string,
+  banned: boolean,
+) => {
+  const bridge = await db.query.bridgesTable.findFirst({
+    columns: { id: true },
+    where: eq(bridgesTable.spaceId, BigInt(spaceId)),
+  });
+  if (!bridge) return;
+
+  if (banned) await removeMember(bridge.id, userId);
+  else if (await isBridgeMember(bridge.id, userId))
+    await AppBridgePeer.addOutsider(bridge.id.toString(), userId);
+};
+
+export const handleSpaceMemberAdded = async (
+  spaceId: string,
+  userId: string,
+) => {
+  const bridge = await db.query.bridgesTable.findFirst({
+    columns: { id: true },
+    where: eq(bridgesTable.spaceId, BigInt(spaceId)),
+  });
+  if (bridge) await AppBridgePeer.removeOutsider(bridge.id.toString(), userId);
+};
+
 export const ensureMember = async (
   bridgeId: string | bigint,
   userId: string | bigint,
@@ -76,6 +119,15 @@ export const ensureMember = async (
   if (!bridge) return false;
 
   if (await userIsSpaceMember(uid, bridge.spaceId)) return false;
+
+  const spaceBan = await db.query.spaceBansTable.findFirst({
+    columns: { userId: true },
+    where: and(
+      eq(spaceBansTable.spaceId, bridge.spaceId),
+      eq(spaceBansTable.userId, uid),
+    ),
+  });
+  if (spaceBan) return false;
 
   const link = await db.query.minecraftLinksTable.findFirst({
     where: eq(minecraftLinksTable.userId, uid),
@@ -96,7 +148,8 @@ export const ensureMember = async (
     userId: uid,
   });
 
-  AppBridgePeer.addRecipient(bid.toString(), uid.toString());
+  void AppBridgePeer.addOutsider(bid.toString(), uid.toString());
+  AppBridgePeer.emitBridgeServersUpdate(bid.toString(), { members: true });
 
   fireAndForget(() =>
     emitEvent({
@@ -133,7 +186,8 @@ export const removeMember = async (
 
   if (deleted.length === 0) return false;
 
-  AppBridgePeer.removeRecipient(bid.toString(), uid.toString());
+  void AppBridgePeer.removeOutsider(bid.toString(), uid.toString());
+  AppBridgePeer.emitBridgeServersUpdate(bid.toString(), { members: true });
 
   fireAndForget(() =>
     emitEvent({
@@ -156,7 +210,7 @@ export const removeAllMembershipsForUser = async (
     .returning({ bridgeId: bridgeMembersTable.bridgeId });
 
   for (const row of rows) {
-    AppBridgePeer.removeRecipient(row.bridgeId.toString(), uid.toString());
+    void AppBridgePeer.removeOutsider(row.bridgeId.toString(), uid.toString());
     fireAndForget(() =>
       emitEvent({
         event: "BridgeMemberRemove",

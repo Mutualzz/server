@@ -10,6 +10,7 @@ import {
 } from "@mutualzz/util";
 import { validatePostParams } from "@mutualzz/validators";
 import { and, eq } from "drizzle-orm";
+import { assertPostPublished } from "@mutualzz/util/postVisibility";
 import type { NextFunction, Request, Response } from "express";
 
 export default class PostSharesController {
@@ -28,6 +29,7 @@ export default class PostSharesController {
       if (!post)
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
+      assertPostPublished(post, user.id);
       await assertNotBlocked(user.id, post.authorId.toString(), "Post not found");
 
       await db

@@ -1,4 +1,5 @@
 import { bigint, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { spacesTable } from "../spaces/Space";
 import { usersTable } from "./User";
 
 export const staffNotesTable = pgTable(
@@ -6,12 +7,15 @@ export const staffNotesTable = pgTable(
     {
         id: bigint({ mode: "bigint" }).primaryKey(),
 
-        targetId: bigint({ mode: "bigint" })
-            .notNull()
-            .references(() => usersTable.id, {
-                onDelete: "cascade",
-                onUpdate: "cascade",
-            }),
+        targetId: bigint({ mode: "bigint" }).references(() => usersTable.id, {
+            onDelete: "cascade",
+            onUpdate: "cascade",
+        }),
+
+        spaceId: bigint({ mode: "bigint" }).references(() => spacesTable.id, {
+            onDelete: "cascade",
+            onUpdate: "cascade",
+        }),
 
         authorId: bigint({ mode: "bigint" })
             .notNull()
@@ -24,5 +28,8 @@ export const staffNotesTable = pgTable(
 
         createdAt: timestamp().notNull().defaultNow(),
     },
-    (t) => [index("staff_note_target_id_idx").on(t.targetId)],
+    (table) => [
+        index("staff_note_target_id_idx").on(table.targetId),
+        index("staff_note_space_id_idx").on(table.spaceId),
+    ],
 );

@@ -12,7 +12,7 @@ import {
   AppBridgePeer,
   buildPluginConfig,
   generateBridgeToken,
-  playersForBridge,
+  MinecraftRemote,
 } from "@mutualzz/minecraft";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { getSpace, requireSpacePermissions, Snowflake } from "@mutualzz/util";
@@ -109,7 +109,11 @@ export default class SpaceBridgeController {
         pluginConfig: buildPluginConfig(token.plaintext, serverId || undefined),
       });
 
-      void AppBridgePeer.reloadBridges();
+      void AppBridgePeer.reloadBridges().then(() =>
+        AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString(), {
+          created: true,
+        }),
+      );
     } catch (error) {
       next(error);
     }
@@ -253,8 +257,11 @@ export default class SpaceBridgeController {
         .limit(limit + 1)
         .offset(offset);
 
+      const onlinePlayers = await MinecraftRemote.playersForBridge(
+        bridge.id.toString(),
+      );
       const onlineUuids = new Set(
-        playersForBridge(bridge.id.toString()).map((player) =>
+        onlinePlayers.map((player) =>
           player.uuid.toLowerCase().replace(/-/g, ""),
         ),
       );

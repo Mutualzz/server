@@ -10,6 +10,7 @@ import { readFile } from "fs/promises";
 import path from "path";
 import sharp, { type FormatEnum } from "sharp";
 import { MIME_TYPES } from "../Constants";
+import { limitRender } from "../utils/render";
 
 const LOCAL_ASSETS_DIR = path.join(
   import.meta.dirname,
@@ -68,15 +69,20 @@ export default class BadgesController {
           outputBuffer = originalBuffer;
         } else {
           const targetSize = size ?? DEFAULT_RASTER_SIZE;
-          outputBuffer = await sharp(originalBuffer, { density: 288 })
-            .resize({
-              width: targetSize,
-              height: targetSize,
-              fit: "contain",
-              background: { r: 0, g: 0, b: 0, alpha: 0 },
-            })
-            .toFormat(outputFormat as keyof FormatEnum)
-            .toBuffer();
+          outputBuffer = await limitRender(
+            req,
+            { pixels: targetSize * targetSize },
+            () =>
+              sharp(originalBuffer, { density: 288 })
+                .resize({
+                  width: targetSize,
+                  height: targetSize,
+                  fit: "contain",
+                  background: { r: 0, g: 0, b: 0, alpha: 0 },
+                })
+                .toFormat(outputFormat as keyof FormatEnum)
+                .toBuffer(),
+          );
         }
 
         badgeCache.set(cacheKey, outputBuffer);

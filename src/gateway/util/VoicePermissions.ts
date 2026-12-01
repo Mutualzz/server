@@ -1,8 +1,9 @@
 import { db, spaceMembersTable } from "@mutualzz/database";
 import { and, eq } from "drizzle-orm";
-import type { APISpaceMember, Snowflake } from "@mutualzz/types";
+import { type APISpaceMember, ChannelType, type Snowflake } from "@mutualzz/types";
 import {
   ALL_BITS,
+  hasAll,
   hasAny,
   permissionFlags,
   resolveEffectiveChannelBits,
@@ -14,7 +15,12 @@ import {
   getEveryonePermissions,
   getParentOverwrites,
 } from "./Calculations";
-import { execNormalized, getSpace, isSpaceInLockdown } from "@mutualzz/util";
+import {
+  execNormalized,
+  getChannel,
+  getSpace,
+  isSpaceInLockdown,
+} from "@mutualzz/util";
 
 export async function getMemberWithRoles(
   spaceId: Snowflake,
@@ -88,8 +94,16 @@ export async function canVoiceConnect(opts: {
   channelId: Snowflake;
   userId: Snowflake;
 }) {
+  const channel = await getChannel(opts.channelId);
+  if (
+    !channel ||
+    String(channel.spaceId) !== String(opts.spaceId) ||
+    channel.type !== ChannelType.Voice
+  )
+    return false;
+
   const bits = await getEffectiveChannelBits(opts);
-  return hasAny(bits, permissionFlags.Connect);
+  return hasAll(bits, permissionFlags.ViewChannel | permissionFlags.Connect);
 }
 
 export async function canVoiceSpeak(opts: {

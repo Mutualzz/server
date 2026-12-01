@@ -1,5 +1,15 @@
-import { deleteCache, getCache, invalidateCache, setCache } from "@mutualzz/cache";
-import { db, spacesTable, themesTable } from "@mutualzz/database";
+import {
+  deleteCache,
+  getCache,
+  invalidateCache,
+  setCache,
+} from "@mutualzz/cache";
+import {
+  db,
+  spacesTable,
+  themesTable,
+  toPublicUser,
+} from "@mutualzz/database";
 import type { APITheme } from "@mutualzz/types";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
@@ -82,7 +92,7 @@ export default class SpaceThemesController {
 
       const newTheme = {
         ...insertedTheme,
-        author: user,
+        author: toPublicUser(user),
         spaceId,
       };
 

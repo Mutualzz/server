@@ -24,3 +24,4 @@ export * from "./SupportMessage";
 export * from "./SupportRelations";
 export * from "./Changelog";
 export * from "./Application";
+export * from "./StorageDeletion";

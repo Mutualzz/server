@@ -115,15 +115,18 @@ export default class GifsController {
           q: tag,
           per_page: 1,
           page: 1,
-        });
+        }).catch(() => null);
 
-        const result = data.data.data[0];
-        const previewUrl = result.file.hd?.gif.url ?? result.file.md?.gif.url;
-        tags.push({ name: tag, preview: previewUrl });
+        const file = data?.data?.data?.[0]?.file;
+        tags.push({
+          name: tag,
+          preview: file?.hd?.gif?.url ?? file?.md?.gif?.url,
+        });
       }
 
       const result = { tags };
-      await setCache("gifTags", "tags", result);
+      if (tags.every((tag) => tag.preview))
+        await setCache("gifTags", "tags", result);
       return res.status(HttpStatusCode.Success).json(result);
     } catch (err) {
       next(err);

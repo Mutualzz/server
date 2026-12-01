@@ -1,13 +1,16 @@
 import {
   ChannelType,
   GatewayCloseCodes,
+  RelationshipType,
   type GatewayPayload,
   type RESTSession,
 } from "@mutualzz/types";
 import {
   base64UrlDecode,
+  getBlockedUserIds,
   getUser,
   prepareReadyData,
+  RabbitMQ,
   redis,
 } from "@mutualzz/util";
 import { gatewayIdentifyPayload } from "@mutualzz/validators";
@@ -15,6 +18,8 @@ import { randomUUID } from "crypto";
 import { setupListener } from "../Listener";
 import { logger } from "../Logger";
 import { saveSession } from "../util";
+import { isAccountBlocked } from "../util/AccountStatus";
+import { filterSpaceChannels } from "../util/HiddenChannels";
 import { clearSessionBuffer } from "../util/SessionEventBuffer";
 import { SessionRuntime } from "../util/SessionRuntime";
 import { setHeartbeat } from "../util/Heartbeat";
@@ -24,9 +29,17 @@ import { PresenceService } from "../presence/Presence.service.ts";
 import { VoiceStateService } from "@mutualzz/gateway/voice/VoiceState.service.ts";
 import { CallService } from "../call/Call.service";
 import { touchLastSeen } from "../util/LastSeen.ts";
+import { createConcurrencyLimit } from "@mutualzz/util/concurrencyLimit.ts";
+
+const MAX_CONCURRENT_LOGINS = 4;
+
+const limitLogins = createConcurrencyLimit(MAX_CONCURRENT_LOGINS);
 
 export async function onIdentify(this: WebSocket, data: GatewayPayload) {
   if (this.userId) return;
+
+  if (RabbitMQ.isEnabled() && !RabbitMQ.connection)
+    return this.close(GatewayCloseCodes.UnknownError, "Events unavailable");
 
   clearTimeout(this.readyTimeout);
 
@@ -55,7 +68,7 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
   this.sessionId = randomUUID();
 
   const user = await getUser(session.userId, true);
-  if (!user) {
+  if (!user || isAccountBlocked(user)) {
     logger.error(`User not found for session ${this.sessionId}`);
     await Send(this, {
       op: "InvalidSession",
@@ -65,6 +78,7 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
   }
 
   this.userId = user.id.toString();
+  this.restSessionId = session.sessionId;
   this.sequence = 0;
   this.presences = this.presences ?? new Map();
   this.presenceSubs = new Set();
@@ -77,13 +91,23 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
     seq: this.sequence,
   });
 
+  if (this.readyState !== this.OPEN) return;
+
   SessionRuntime.register(this);
   setHeartbeat(this);
 
   await PresenceService.onSocketAuthenticated(this);
+  if (this.readyState !== this.OPEN) {
+    PresenceService.onSocketClose(this);
+    await PresenceService.onDisconnect(this.userId, this.sessionId);
+    return;
+  }
   void touchLastSeen(this.userId);
 
-  const readyData = await prepareReadyData(user);
+  const [readyData, blockedIds] = await Promise.all([
+    limitLogins(() => prepareReadyData(user)),
+    getBlockedUserIds(this.userId),
+  ]);
 
   for (const channel of readyData.channels) {
     if (
@@ -91,13 +115,17 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
       channel.type === ChannelType.GroupDM
     ) {
       for (const recipientId of channel.recipientIds ?? []) {
-        if (String(recipientId) !== this.userId) {
+        if (
+          String(recipientId) !== this.userId &&
+          !blockedIds.has(String(recipientId))
+        ) {
           this.presenceSubs.add(String(recipientId));
         }
       }
     }
   }
   for (const rel of readyData.relationships) {
+    if (rel.type !== RelationshipType.Friend) continue;
     const otherId =
       String(rel.userId) === this.userId
         ? String(rel.otherUserId)
@@ -105,12 +133,21 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
     this.presenceSubs.add(otherId);
   }
 
+  const spaces = readyData.spaces.map((space) =>
+    filterSpaceChannels(
+      this,
+      space,
+      (space.members?.[0]?.roles ?? []).map((role) => String(role.roleId)),
+    ),
+  );
+
   await Send(this, {
     op: "Dispatch",
     t: "Ready",
     s: SessionRuntime.nextSequence(this.sessionId, this),
     d: {
       ...readyData,
+      spaces,
       sessionId: this.sessionId,
       calls: await CallService.listActiveCallsForChannels(
         (readyData.channels ?? [])

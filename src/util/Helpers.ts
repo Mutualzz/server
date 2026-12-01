@@ -55,6 +55,8 @@ import {
 } from "@mutualzz/util/notificationSettings.ts";
 import { PresenceService } from "@mutualzz/gateway/presence/Presence.service.ts";
 import { VoiceStateRedis } from "@mutualzz/gateway/voice/VoiceState.redis.ts";
+import { getBlockedUserIds } from "./blocks.ts";
+import { filterVisibleChannelsForUser } from "./permissions/util.ts";
 import { mapUserProfileRow } from "./profileAssets.ts";
 import { serializeReminder } from "./Reminders.ts";
 import { countUnreadNotifications } from "./notifications.ts";
@@ -97,7 +99,17 @@ export async function collectVisibleVoiceStates(
   for (const membership of spaces) {
     const spaceId = membership.space?.id?.toString();
     if (!spaceId) continue;
-    for (const channel of membership.space?.channels ?? []) {
+
+    const space = await getSpaceHydrated(spaceId);
+    if (!space) continue;
+
+    const roles = await getMemberRoles(spaceId, userId);
+    const visibleChannels = filterVisibleChannelsForUser(
+      space,
+      BigInt(userId),
+      roles.map((role) => String(role.id)),
+    );
+    for (const channel of visibleChannels) {
       if (channel.type !== ChannelType.Voice) continue;
       voiceChannelList.push({
         spaceId,
@@ -235,6 +247,10 @@ export const publicUserColumns = {
   previousAvatars: false,
   email: false,
   lastSeenAt: false,
+  restrictedUntil: false,
+  restrictionReason: false,
+  deletionScheduledAt: false,
+  discordId: false,
 } as const;
 
 export async function isChannelRecipient(channelId: string, userId: string) {
@@ -319,10 +335,8 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
           },
           channels: {
             with: {
-              parent: true,
               roleOverwrites: true,
               memberOverwrites: true,
-              space: true,
             },
           },
           roles: true,
@@ -332,11 +346,10 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
         },
         where: or(
           eq(spacesTable.ownerId, BigInt(user.id)),
-          sql`exists (
-                    select 1 from "space_members" sm
-                    where sm."spaceId" = ${spacesTable.id}
-                    and sm."userId" = ${BigInt(user.id)}
-                )`,
+          sql`${spacesTable.id} = any(array(
+                    select sm."spaceId" from "space_members" sm
+                    where sm."userId" = ${BigInt(user.id)}
+                ))`,
         ),
       })
       .then((rawSpaces) =>
@@ -394,11 +407,10 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
       db.query.expressionsTable.findMany({
         where: or(
           eq(expressionsTable.authorId, BigInt(user.id)),
-          sql`exists (
-                        select 1 from "space_members" sm
-                        where sm."spaceId" = ${expressionsTable.spaceId}
-                        and sm."userId" = ${BigInt(user.id)}
-                    )`,
+          sql`${expressionsTable.spaceId} = any(array(
+                        select sm."spaceId" from "space_members" sm
+                        where sm."userId" = ${BigInt(user.id)}
+                    ))`,
         ),
       }),
     ),
@@ -456,9 +468,13 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
     }
   }
 
-  for (const r of relationships) {
-    presenceUserIds.add(r.otherUserId);
+  for (const relationship of relationships) {
+    if (relationship.type === RelationshipType.Friend)
+      presenceUserIds.add(relationship.otherUserId);
   }
+
+  const blockedIds = await getBlockedUserIds(String(user.id));
+  for (const blockedId of blockedIds) presenceUserIds.delete(blockedId);
 
   const relationshipUserIds = [
     ...new Set(relationships.map((r) => String(r.otherUserId))),
@@ -488,8 +504,10 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
     dmChannels.map(async (row) => ({
       ...row.channel,
       recipients: await Promise.all(
-        row.channel.recipients.map(
-          async (r: any) => await attachPresenceUser(r.user),
+        row.channel.recipients.map(async (recipient: any) =>
+          blockedIds.has(String(recipient.user.id))
+            ? recipient.user
+            : attachPresenceUser(recipient.user),
         ),
       ),
       recipientIds: row.channel.recipients.map((r: any) => r.user.id),
@@ -511,7 +529,11 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
 
   const voiceChannelList: { spaceId: string | null; channelId: string }[] = [
     ...spacesWithThemes.flatMap((space) =>
-      (space.channels ?? [])
+      filterVisibleChannelsForUser(
+        space,
+        BigInt(user.id),
+        (space.members?.[0]?.roles ?? []).map((role) => String(role.roleId)),
+      )
         .filter((ch) => ch.type === ChannelType.Voice)
         .map((ch) => ({
           channelId: ch.id.toString(),

@@ -27,6 +27,7 @@ import { randomUUID } from "crypto";
 import { findGameByName } from "../../util/GameCatalog.ts";
 import { recordEndedActivities } from "../../util/ActivityHistory.ts";
 import type Redis from "ioredis";
+import { LRUCache } from "lru-cache";
 import { MemberListRegistry } from "../memberList/MemberListRegistry.ts";
 
 const SCHEDULE_KEY = (userId: string) => `presence:schedule:${userId}`;
@@ -44,6 +45,8 @@ const CUSTOM_STATUS_SCHEDULE_ZSET = `presence:custom-status-schedules`;
 const PRESENCE_BROADCAST_CHANNEL = "presence:broadcast";
 const INSTANCE_ID = randomUUID();
 const DISCONNECT_GRACE_MS = 20_000;
+
+const lastPublicOffline = new LRUCache<string, boolean>({ max: 50_000 });
 
 function buildCustomActivity(
   text: string,
@@ -132,14 +135,9 @@ export function toPublicPresence(
   presence: PresencePayload | null,
 ): PresencePayload | null {
   if (!presence) return null;
-  if (presence.status !== "invisible") return presence;
+  if (!offlineLike(presence)) return presence;
 
-  return {
-    status: "offline",
-    activities: [],
-    updatedAt: presence.updatedAt,
-    ...(presence.device ? { device: presence.device } : {}),
-  };
+  return { status: "offline", activities: [], updatedAt: 0 };
 }
 
 export class PresenceService {
@@ -260,6 +258,10 @@ export class PresenceService {
 
   static async getPublic(userId: string) {
     return toPublicPresence(await this.store.get(userId));
+  }
+
+  static async getMany(userIds: string[]) {
+    return this.store.getMany(userIds);
   }
 
   static async getManyPublic(userIds: string[]) {
@@ -856,7 +858,13 @@ export class PresenceService {
       wasOffline?: boolean;
     },
   ) {
-    const seenBy = PresenceBucket.socketsSeeingUser(userId);
+    const isOffline = offlineLike(presence);
+    const staysOffline = isOffline && lastPublicOffline.get(userId) === true;
+    lastPublicOffline.set(userId, isOffline);
+
+    const seenBy = staysOffline
+      ? []
+      : PresenceBucket.socketsSeeingUser(userId);
     const own = PresenceBucket.socketsByUserId(userId);
     const targets = new Set([...seenBy, ...own]);
     const publicPresence = toPublicPresence(presence) ?? presence;
@@ -913,16 +921,10 @@ export class PresenceService {
     userId: string,
     schedule: PresenceSchedule | null,
   ) {
-    const seenBy = PresenceBucket.socketsSeeingUser(userId);
-    const selfSockets = PresenceBucket.socketsByUserId(userId);
-
-    const allTargets = new Set<WebSocket>([...seenBy, ...selfSockets]);
-    if (allTargets.size === 0) return;
-
     const payload = { userId, schedule };
 
     await Promise.allSettled(
-      [...allTargets].map((socket) =>
+      PresenceBucket.socketsByUserId(userId).map((socket) =>
         Send(socket, {
           op: "Dispatch",
           t: "PresenceScheduleUpdate",
@@ -939,16 +941,10 @@ export class PresenceService {
     userId: string,
     schedule: CustomStatusSchedule | null,
   ) {
-    const seenBy = PresenceBucket.socketsSeeingUser(userId);
-    const selfSockets = PresenceBucket.socketsByUserId(userId);
-
-    const allTargets = new Set<WebSocket>([...seenBy, ...selfSockets]);
-    if (allTargets.size === 0) return;
-
     const payload = { userId, schedule };
 
     await Promise.allSettled(
-      [...allTargets].map((socket) =>
+      PresenceBucket.socketsByUserId(userId).map((socket) =>
         Send(socket, {
           op: "Dispatch",
           t: "CustomStatusScheduleUpdate",
@@ -1086,10 +1082,10 @@ export class PresenceService {
     this.scheduleLoopStarted = true;
 
     setInterval(async () => {
-      const lock = await redis.set(SCHEDULE_LOCK, "1", "PX", 5000, "NX");
-      if (lock !== "OK") return;
-
       try {
+        const lock = await redis.set(SCHEDULE_LOCK, "1", "PX", 5000, "NX");
+        if (lock !== "OK") return;
+
         await this.processDueSchedules();
         await this.processDueCustomStatusSchedules();
       } catch (error) {

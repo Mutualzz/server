@@ -27,9 +27,11 @@ import {
 import { formatPushNotificationBody } from "./pushNotificationContent.js";
 import {
   getAllMessagePushRecipientIds,
-  resolveChannelNotificationForUser,
+  resolveChannelNotificationsForUsers,
 } from "./notificationSettings.js";
 import { shouldDeliverMessageNotification } from "@mutualzz/types";
+import { bigintArray } from "./bigintArray.ts";
+import { filterMessageRecipients } from "./messages/messageRecipients.ts";
 
 const MESSAGE_PUSH_DISPLAY_MODE = "notifee";
 const ANDROID_MESSAGE_CHANNEL_ID = "messages";
@@ -121,7 +123,10 @@ async function resolveRecipientIds(
       .select({ userId: spaceMemberRolesTable.userId })
       .from(spaceMemberRolesTable)
       .where(
-        sql`${spaceMemberRolesTable.roleId} = ANY(ARRAY[${sql.raw(uniqueRoleIds.map((id) => `'${BigInt(id)}'`).join(","))}]::bigint[])`,
+        and(
+          eq(spaceMemberRolesTable.spaceId, BigInt(ctx.channel.spaceId)),
+          sql`${spaceMemberRolesTable.roleId} = ANY(${bigintArray(uniqueRoleIds)})`,
+        ),
       );
 
     for (const row of roleMembers) {
@@ -143,16 +148,11 @@ async function resolveRecipientIds(
     if (ctx.everyoneMentioned) {
       for (const userId of memberIds) recipients.add(userId);
     } else if (ctx.hereMentioned) {
-      const presences = await Promise.all(
-        memberIds.map((id) => PresenceService.get(id)),
-      );
+      const presences = await PresenceService.getMany(memberIds);
 
-      for (let index = 0; index < memberIds.length; index++) {
-        const presence = presences[index];
-        if (!unavailableLike(presence ?? null)) {
-          recipients.add(memberIds[index]);
-        }
-      }
+      for (const memberId of memberIds)
+        if (!unavailableLike(presences.get(memberId) ?? null))
+          recipients.add(memberId);
     }
   }
 
@@ -184,9 +184,7 @@ async function getPushSettingsForUsers(
       pushMentions: userSettingsTable.pushMentions,
     })
     .from(userSettingsTable)
-    .where(
-      sql`${userSettingsTable.userId} = ANY(ARRAY[${sql.raw(userIds.map((id) => `'${BigInt(id)}'`).join(","))}]::bigint[])`,
-    );
+    .where(sql`${userSettingsTable.userId} = ANY(${bigintArray(userIds)})`);
 
   const settingsByUser = new Map<string, UserPushSettings>();
 
@@ -217,7 +215,7 @@ async function getMutedUserIdsForChannel(
       and(
         eq(readStatesTable.channelId, BigInt(channelId)),
         eq(readStatesTable.type, ReadStateType.Messages),
-        sql`${readStatesTable.userId} = ANY(ARRAY[${sql.raw(userIds.map((id) => `'${BigInt(id)}'`).join(","))}]::bigint[])`,
+        sql`${readStatesTable.userId} = ANY(${bigintArray(userIds)})`,
       ),
     );
 
@@ -254,9 +252,7 @@ async function getTokensForUsers(userIds: string[]) {
       platform: pushTokensTable.platform,
     })
     .from(pushTokensTable)
-    .where(
-      sql`${pushTokensTable.userId} = ANY(ARRAY[${sql.raw(userIds.map((id) => `'${BigInt(id)}'`).join(","))}]::bigint[])`,
-    );
+    .where(sql`${pushTokensTable.userId} = ANY(${bigintArray(userIds)})`);
 
   const tokensByUser = new Map<string, { token: string; platform: string }[]>();
 
@@ -357,7 +353,23 @@ export async function sendMessagePushNotifications(
   const tokensByUser = await getTokensForUsers([...allRecipients]);
   if (tokensByUser.size === 0) return;
 
-  const pushSettingsByUser = await getPushSettingsForUsers([...allRecipients]);
+  const recipientIds = await filterMessageRecipients(
+    ctx.channel,
+    ctx.authorId,
+    [...tokensByUser.keys()],
+  );
+  if (recipientIds.length === 0) return;
+
+  const [pushSettingsByUser, presences, notificationsByUser] =
+    await Promise.all([
+      getPushSettingsForUsers(recipientIds),
+      PresenceService.getMany(recipientIds),
+      resolveChannelNotificationsForUsers(
+        recipientIds,
+        ctx.channel.id,
+        ctx.channel.spaceId,
+      ),
+    ]);
   const directMentionIds = new Set(ctx.userMentionIds);
 
   const title = ctx.authorName;
@@ -367,7 +379,7 @@ export async function sendMessagePushNotifications(
   const messages: ExpoPushMessage[] = [];
 
   await Promise.all(
-    [...allRecipients].map(async (userId) => {
+    recipientIds.map(async (userId) => {
       const userCtx = {
         isDirectMention: directMentionIds.has(userId),
         isRoleMention:
@@ -380,11 +392,8 @@ export async function sendMessagePushNotifications(
         isRegularMessage: !mentionRecipients.has(userId),
       };
 
-      const resolved = await resolveChannelNotificationForUser(
-        userId,
-        ctx.channel.id,
-        ctx.channel.spaceId,
-      );
+      const resolved = notificationsByUser.get(userId);
+      if (!resolved) return;
 
       if (
         !shouldDeliverMessageNotification(
@@ -405,8 +414,7 @@ export async function sendMessagePushNotifications(
 
       if (!shouldSendPushForSettings(pushSettings, isDm, isMentionPush)) return;
 
-      const presence = await PresenceService.get(userId);
-      const status = presence?.status ?? "offline";
+      const status = presences.get(userId)?.status ?? "offline";
 
       if (!shouldPushForPresence(status)) return;
 

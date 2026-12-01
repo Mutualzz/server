@@ -14,6 +14,8 @@ interface FireAndForgetOptions {
     logger?: LoggerContext;
 }
 
+const runningTasks = new Set<Promise<void>>();
+
 function getLogger(context: LoggerContext) {
     switch (context) {
         case "bot":
@@ -37,8 +39,9 @@ export const fireAndForget = (
 
     const logger = getLogger(loggerContext);
 
-    void Promise.resolve()
+    const running: Promise<void> = Promise.resolve()
         .then(task)
+        .then(() => undefined)
         .catch((error) => {
             logger.warn(`[fireAndForget] ${label} failed`, {
                 ...meta,
@@ -51,7 +54,15 @@ export const fireAndForget = (
                           }
                         : String(error),
             });
+        })
+        .finally(() => {
+            runningTasks.delete(running);
         });
+    runningTasks.add(running);
+};
+
+export const settleBackgroundTasks = async () => {
+    await Promise.all(runningTasks);
 };
 
 export const fireAndForgetAll = (

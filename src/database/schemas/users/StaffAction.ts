@@ -19,10 +19,15 @@ export const staffActionsTable = pgTable(
                 onUpdate: "cascade",
             }),
 
+        spaceId: bigint({ mode: "bigint" }),
+
         action: text().notNull().$type<StaffActionType>(),
         reason: text(),
 
         createdAt: timestamp().notNull().defaultNow(),
     },
-    (t) => [index("staff_action_target_id_idx").on(t.targetId)],
+    (table) => [
+        index("staff_action_target_id_idx").on(table.targetId),
+        index("staff_action_space_id_idx").on(table.spaceId),
+    ],
 );

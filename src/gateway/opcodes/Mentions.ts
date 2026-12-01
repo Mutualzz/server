@@ -8,7 +8,7 @@ import {
   userSettingsTable,
 } from "@mutualzz/database";
 import type { GatewayPayload } from "@mutualzz/types";
-import { emitEvent, Snowflake } from "@mutualzz/util";
+import { emitEvent, getIdsBlockedByUser, Snowflake } from "@mutualzz/util";
 import {
   gatewayMentionDismissPayload,
   gatewayMentionListPayload,
@@ -25,6 +25,7 @@ import {
   lt,
   ne,
   notExists,
+  notInArray,
 } from "drizzle-orm";
 import { filterReadable, loadHydratedMessages } from "../util/MessageAccess";
 import { Send } from "../util/Send";
@@ -85,6 +86,8 @@ export async function onMentionList(this: WebSocket, { d }: GatewayPayload) {
     ...(includeEveryone ? spaceIds : []),
   ];
 
+  const blockedIds = [...(await getIdsBlockedByUser(userId))].map(BigInt);
+
   const candidates = await db
     .selectDistinct({
       id: messageMentionsTable.messageId,
@@ -95,6 +98,9 @@ export async function onMentionList(this: WebSocket, { d }: GatewayPayload) {
       and(
         inArray(messageMentionsTable.targetId, targetIds),
         ne(messageMentionsTable.authorId, BigInt(userId)),
+        blockedIds.length > 0
+          ? notInArray(messageMentionsTable.authorId, blockedIds)
+          : undefined,
         spaceId ? eq(messageMentionsTable.spaceId, BigInt(spaceId)) : undefined,
         before ? lt(messageMentionsTable.messageId, BigInt(before)) : undefined,
         clearedBefore

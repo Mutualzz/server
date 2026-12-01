@@ -7,6 +7,8 @@ export interface VoiceState {
 
     selfMute: boolean;
     selfDeaf: boolean;
+    selfVideo?: boolean;
+    selfStream?: boolean;
 
     spaceMute: boolean;
     spaceDeaf: boolean;
@@ -23,6 +25,8 @@ export interface VoiceStateUpdateBody {
     channelId: Snowflake | null;
     selfMute?: boolean;
     selfDeaf?: boolean;
+    selfVideo?: boolean;
+    selfStream?: boolean;
     /** Request fresh voice server credentials (e.g. after RTC disconnect). */
     refreshRtc?: boolean;
     client?: VoiceClient;

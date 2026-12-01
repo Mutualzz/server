@@ -45,10 +45,62 @@ export function computeBaseBitsFromRoleIds(
   return { baseBits, memberRoleIds };
 }
 
+export function findHiddenChannelIds(
+  space: APISpace,
+  userId: bigint,
+  userRoleIds: string[],
+): Set<string> {
+  const hidden = new Set<string>();
+  if (BigInt(space.ownerId) === userId) return hidden;
+
+  const channels = space.channels ?? [];
+  const { baseBits, memberRoleIds } = computeBaseBitsFromRoleIds(
+    space,
+    userRoleIds,
+  );
+  if (
+    (baseBits & permissionFlags.Administrator) ===
+    permissionFlags.Administrator
+  )
+    return hidden;
+
+  const visible = new Set(
+    filterVisibleChannelsForUser(space, userId, userRoleIds).map((channel) =>
+      String(channel.id),
+    ),
+  );
+
+  for (const channel of channels) {
+    const channelId = String(channel.id);
+    if (visible.has(channelId)) continue;
+
+    if (channel.type === ChannelType.Category) {
+      const bits = resolveEffectiveChannelBits({
+        baseBits,
+        userId: userId.toString(),
+        everyoneRoleId: space.id.toString(),
+        memberRoleIds,
+        parentOverwrites: null,
+        channelOverwrites: channel.overwrites ?? null,
+      });
+      if (
+        (bits & permissionFlags.ViewChannel) ===
+        permissionFlags.ViewChannel
+      )
+        continue;
+    }
+
+    hidden.add(channelId);
+  }
+
+  return hidden;
+}
+
 export function filterVisibleChannelsForUser(
   space: APISpace,
   userId: bigint,
   userRoleIds: string[],
+  requiredBits: bigint = permissionFlags.ViewChannel,
 ): APIChannel[] {
   if (BigInt(space.ownerId) === userId) return space.channels ?? [];
 
@@ -84,10 +136,7 @@ export function filterVisibleChannelsForUser(
       channelOverwrites: channel.overwrites ?? null,
     });
 
-    return (
-      (effectiveBits & permissionFlags.ViewChannel) ===
-      permissionFlags.ViewChannel
-    );
+    return (effectiveBits & requiredBits) === requiredBits;
   };
 
   const visibleNonCategories = channels.filter(

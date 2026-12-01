@@ -8,6 +8,14 @@ const logger = new Logger({ tag: "MinecraftBridge" });
 
 export const DEFAULT_MC_BRIDGE_PORT = 3015;
 
+const parsePathname = (requestUrl = "/") => {
+    try {
+        return new URL(requestUrl, "http://localhost").pathname;
+    } catch {
+        return null;
+    }
+};
+
 export class MinecraftBridgeServer {
     private readonly bridgeWs: WebSocketServer;
     private readonly audioWs: WebSocketServer;
@@ -34,8 +42,11 @@ export class MinecraftBridgeServer {
         });
 
         this.server.on("upgrade", (request, socket, head) => {
-            const pathname = new URL(request.url ?? "/", "http://localhost")
-                .pathname;
+            const pathname = parsePathname(request.url);
+            if (pathname === null) {
+                socket.destroy();
+                return;
+            }
 
             if (pathname === "/minecraft-voice-audio") {
                 this.audioWs.handleUpgrade(request, socket, head, (client) => {

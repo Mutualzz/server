@@ -120,6 +120,28 @@ const pushContent = async (
         body: `${name} accepted your friend request.`,
       };
     }
+    case "space_flag_granted":
+      return {
+        title: "Your space was updated",
+        body: `Mutualzz staff gave ${input.data?.spaceName ?? "your space"} the ${input.data?.flag ?? ""} flag.`,
+      };
+    case "space_flag_revoked":
+      return {
+        title: "Your space was updated",
+        body: `Mutualzz staff removed the ${input.data?.flag ?? ""} flag from ${input.data?.spaceName ?? "your space"}.`,
+      };
+    case "space_partner_rejected":
+      return {
+        title: "Partner application declined",
+        body: `Your partner application for ${input.data?.spaceName ?? "your space"} was declined.`,
+      };
+    case "space_vanity_changed":
+      return {
+        title: "Your space was updated",
+        body: input.data?.code
+          ? `Mutualzz staff changed the vanity URL of ${input.data.spaceName} to /invite/${input.data.code}.`
+          : `Mutualzz staff removed the vanity URL of ${input.data?.spaceName ?? "your space"}.`,
+      };
     case "scheduled_sent":
       return null;
   }

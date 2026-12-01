@@ -1,5 +1,6 @@
 import { upload, scanUploads } from "@mutualzz/rest";
 import ProfileController from "@mutualzz/rest/controllers/@me/profile.controller.ts";
+import SpaceProfileController from "@mutualzz/rest/controllers/@me/spaceProfile.controller.ts";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
 const router = createRouter();
@@ -15,6 +16,26 @@ router.delete(
   "/versions/:versionId",
   createLimiter(60_000, 30),
   ProfileController.deleteVersion,
+);
+router.get(
+  "/spaces/:spaceId",
+  createLimiter(60_000, 60),
+  SpaceProfileController.getMine,
+);
+router.put(
+  "/spaces/:spaceId",
+  createLimiter(60_000, 20),
+  SpaceProfileController.update,
+);
+router.get(
+  "/spaces/:spaceId/versions",
+  createLimiter(60_000, 30),
+  SpaceProfileController.getVersions,
+);
+router.delete(
+  "/spaces/:spaceId/versions/:versionId",
+  createLimiter(60_000, 30),
+  SpaceProfileController.deleteVersion,
 );
 router.post(
   "/assets",

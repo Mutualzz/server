@@ -6,16 +6,15 @@ import {
 import {
   emitMinecraftLinkUpdate,
   ensureMember,
-  findOnlineBridgesForUuid,
   generateLinkCode,
-  isBridgeOnline,
+  MinecraftRemote,
   removeAllMembershipsForUser,
 } from "@mutualzz/minecraft";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { Snowflake } from "@mutualzz/util";
 import { bridgeLinkCodeBody, bridgeRedeemBody } from "@mutualzz/validators";
 import { parseOrBadRequest } from "@mutualzz/rest/util/Validation";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import { listAccessibleBridges } from "@mutualzz/rest/util/Bridges.ts";
 
@@ -54,11 +53,17 @@ export default class MeBridgeLinkController {
         throw new HttpException(HttpStatusCode.NotFound, "Bridge not found");
       }
 
+      const onlineFlags = await Promise.all(
+        accessible.map((candidate) =>
+          MinecraftRemote.isBridgeOnline(candidate.id.toString()),
+        ),
+      );
+      const onlineBridges = accessible.filter(
+        (_candidate, index) => onlineFlags[index],
+      );
       const bridge =
-        (preferred && isBridgeOnline(preferred.id.toString())
-          ? preferred
-          : null) ??
-        accessible.find((b) => isBridgeOnline(b.id.toString())) ??
+        (preferred && onlineBridges.includes(preferred) ? preferred : null) ??
+        onlineBridges[0] ??
         null;
 
       if (!bridge) {
@@ -124,6 +129,34 @@ export default class MeBridgeLinkController {
         );
       }
 
+      const uuidLink = await db.query.minecraftLinksTable.findFirst({
+        columns: { id: true },
+        where: eq(minecraftLinksTable.minecraftUuid, row.minecraftUuid),
+      });
+      if (uuidLink) {
+        throw new HttpException(
+          HttpStatusCode.Conflict,
+          "That Minecraft account is already linked",
+        );
+      }
+
+      const claimed = await db
+        .update(minecraftLinkCodesTable)
+        .set({ usedAt: new Date(), userId: BigInt(user.id) })
+        .where(
+          and(
+            eq(minecraftLinkCodesTable.id, row.id),
+            isNull(minecraftLinkCodesTable.usedAt),
+          ),
+        )
+        .returning({ id: minecraftLinkCodesTable.id });
+      if (claimed.length === 0) {
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Invalid or expired code",
+        );
+      }
+
       await db.insert(minecraftLinksTable).values({
         id: BigInt(Snowflake.generate()),
         userId: BigInt(user.id),
@@ -131,11 +164,6 @@ export default class MeBridgeLinkController {
         minecraftName: row.minecraftName,
         discordId: row.discordId,
       });
-
-      await db
-        .update(minecraftLinkCodesTable)
-        .set({ usedAt: new Date(), userId: BigInt(user.id) })
-        .where(eq(minecraftLinkCodesTable.id, row.id));
 
       emitMinecraftLinkUpdate(user.id, {
         minecraftUuid: row.minecraftUuid,
@@ -146,9 +174,10 @@ export default class MeBridgeLinkController {
 
       const bridgeIds = new Set<string>();
       if (row.bridgeId) bridgeIds.add(row.bridgeId.toString());
-      for (const online of findOnlineBridgesForUuid(row.minecraftUuid)) {
-        bridgeIds.add(online.bridgeId);
-      }
+      const onlineOn = await MinecraftRemote.findOnlineBridgesForUuid(
+        row.minecraftUuid,
+      );
+      for (const online of onlineOn) bridgeIds.add(online.bridgeId);
       const joinedBridgeIds: string[] = [];
       for (const bridgeId of bridgeIds) {
         const added = await ensureMember(bridgeId, user.id);

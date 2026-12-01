@@ -11,6 +11,7 @@ import {
   defaultAvatarsGetParams,
   defaultAvatarsGetQuery,
 } from "@mutualzz/validators";
+import { limitRender, resizeSquare } from "../utils/render";
 
 export default class DefaultAvatarsController {
   static async get(req: Request, res: Response, next: NextFunction) {
@@ -63,13 +64,14 @@ export default class DefaultAvatarsController {
 
           if (size && !isNaN(Number(size))) {
             const numericSize = Number(size);
-            image = image.resize({
-              width: numericSize,
-              height: numericSize,
-            });
+            image = await resizeSquare(image, originalBuffer, numericSize);
           }
 
-          outputBuffer = await image.toBuffer();
+          outputBuffer = await limitRender(
+            req,
+            { source: originalBuffer, size },
+            () => image.toBuffer(),
+          );
         }
 
         defaultAvatarCache.set(cacheKey, outputBuffer);

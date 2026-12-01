@@ -1,5 +1,5 @@
 import { deleteCache, setCache } from "@mutualzz/cache";
-import { db, themesTable } from "@mutualzz/database";
+import { db, themesTable, toPublicUser } from "@mutualzz/database";
 import type { APITheme } from "@mutualzz/types";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
@@ -72,7 +72,7 @@ export default class MeThemesController {
 
       const newTheme = {
         ...insertedTheme,
-        author: user,
+        author: toPublicUser(user),
       };
 
       res.status(HttpStatusCode.Created).json(newTheme);

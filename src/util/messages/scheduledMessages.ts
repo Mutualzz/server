@@ -8,6 +8,7 @@ import {
   HttpException,
   HttpStatusCode,
 } from "@mutualzz/types";
+import { isAccountBlocked } from "@mutualzz/gateway/util/AccountStatus.ts";
 import { and, eq, lt, lte } from "drizzle-orm";
 import { getChannel, getUser, isChannelRecipient } from "../Helpers.ts";
 import { requireChannelPermissions } from "../permissions/channel.ts";
@@ -135,6 +136,12 @@ const sendScheduledMessage = async (row: ScheduledMessageRow) => {
       throw new HttpException(
         HttpStatusCode.NotFound,
         "Your account could not be found",
+      );
+
+    if (isAccountBlocked(author))
+      throw new HttpException(
+        HttpStatusCode.Forbidden,
+        "Your account is disabled",
       );
 
     const { message } = await createMessage({

@@ -5,7 +5,15 @@ import {
   invalidateCache,
   setCache,
 } from "@mutualzz/cache";
-import { db, postSavesTable, postsTable } from "@mutualzz/database";
+import {
+  db,
+  postCommentsTable,
+  postLikesTable,
+  postSavesTable,
+  postSharesTable,
+  postsTable,
+  toPublicUser,
+} from "@mutualzz/database";
 import {
   HttpException,
   HttpStatusCode,
@@ -43,7 +51,20 @@ import {
   validatePostBodyPut,
   validatePostParams,
 } from "@mutualzz/validators";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
+import { isUnpublishedPost } from "@mutualzz/util/postVisibility";
 import type { NextFunction, Request, Response } from "express";
 import sharp from "sharp";
 
@@ -70,16 +91,20 @@ function parseScheduledFor(raw: string): Date {
   return date;
 }
 
-function isUnpublished(post: Pick<APIPost, "scheduledFor">): boolean {
-  return !!post.scheduledFor && new Date(post.scheduledFor) > new Date();
-}
-
 function publishedFilter() {
   return or(
     isNull(postsTable.scheduledFor),
     lte(postsTable.scheduledFor, new Date()),
   );
 }
+
+const engagementCount = (
+  table:
+    | typeof postLikesTable
+    | typeof postCommentsTable
+    | typeof postSharesTable,
+) =>
+  sql<number>`(select count(*)::int from ${table} where ${table}."postId" = ${postsTable}."id")`;
 
 export default class PostsController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -213,7 +238,7 @@ export default class PostsController {
 
       const post: APIPost = {
         ...newPost,
-        author: user,
+        author: toPublicUser(user),
         attachments,
         hashtags,
         expressions,
@@ -232,7 +257,7 @@ export default class PostsController {
         {
           label: "event:PostCreate",
           run: async () => {
-            if (isUnpublished(post)) return;
+            if (isUnpublishedPost(post)) return;
 
             const friendIds = await getFriendIds(user.id);
 
@@ -287,7 +312,7 @@ export default class PostsController {
         void setCache("post", postId, post);
       }
 
-      if (isUnpublished(post) && BigInt(post.authorId) !== BigInt(user.id))
+      if (isUnpublishedPost(post) && BigInt(post.authorId) !== BigInt(user.id))
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
       if (
@@ -410,7 +435,7 @@ export default class PostsController {
             : null
           : undefined;
 
-      const wasScheduled = isUnpublished(post);
+      const wasScheduled = isUnpublishedPost(post);
 
       const scheduledForUpdate: Date | null | undefined =
         scheduledFor !== undefined
@@ -526,7 +551,7 @@ export default class PostsController {
         {
           label: "event:PostDelete",
           run: async () => {
-            const notifyIds = isUnpublished(post)
+            const notifyIds = isUnpublishedPost(post)
               ? [user.id]
               : [user.id, ...(await getFriendIds(user.id))];
 
@@ -563,57 +588,75 @@ export default class PostsController {
 
       const windowStart = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
 
-      const candidates = await execNormalizedMany<APIPost>(
-        db.query.postsTable.findMany({
-          with: { author: { columns: publicUserColumns } },
-          where: and(
-            gte(postsTable.createdAt, windowStart),
-            publishedFilter(),
-          ),
-          orderBy: desc(postsTable.createdAt),
-          limit: 500,
-        }),
-      );
-
-      const [withHashtags, friendIds, blockedIds] = await Promise.all([
-        attachHashtagsToPosts(candidates),
+      const [candidates, friendIds, blockedIds] = await Promise.all([
+        db
+          .select({
+            id: postsTable.id,
+            authorId: postsTable.authorId,
+            createdAt: postsTable.createdAt,
+            likeCount: engagementCount(postLikesTable),
+            commentCount: engagementCount(postCommentsTable),
+            shareCount: engagementCount(postSharesTable),
+          })
+          .from(postsTable)
+          .where(
+            and(gte(postsTable.createdAt, windowStart), publishedFilter()),
+          )
+          .orderBy(desc(postsTable.createdAt))
+          .limit(500),
         getFriendIds(user.id),
         getBlockedUserIds(user.id),
       ]);
 
-      const hydrated = await attachEngagementToPosts(
-        filterByBlockedAuthors(withHashtags, blockedIds),
-        user.id,
-      );
-
       const friendSet = new Set(friendIds);
       const now = Date.now();
 
-      const scored = hydrated.map((post) => {
-        const hoursSinceCreated = Math.max(
-          0,
-          (now - new Date(post.createdAt).getTime()) / (1000 * 60 * 60),
-        );
+      const scored = candidates
+        .filter(({ authorId }) => !blockedIds.has(authorId.toString()))
+        .map((post) => {
+          const hoursSinceCreated = Math.max(
+            0,
+            (now - post.createdAt.getTime()) / (1000 * 60 * 60),
+          );
 
-        const engagementWeight =
-          1 +
-          (post.likeCount ?? 0) * 1 +
-          (post.commentCount ?? 0) * 1.5 +
-          (post.shareCount ?? 0) * 2.5;
+          const engagementWeight =
+            1 +
+            post.likeCount * 1 +
+            post.commentCount * 1.5 +
+            post.shareCount * 2.5;
 
-        const decay = 1 / (hoursSinceCreated + 2) ** 1.5;
-        const friendBoost = friendSet.has(post.authorId) ? 1.5 : 1;
+          const decay = 1 / (hoursSinceCreated + 2) ** 1.5;
+          const friendBoost = friendSet.has(post.authorId.toString()) ? 1.5 : 1;
 
-        return { post, score: engagementWeight * decay * friendBoost };
-      });
+          return { id: post.id, score: engagementWeight * decay * friendBoost };
+        });
 
-      scored.sort((a, b) => b.score - a.score);
+      scored.sort((first, second) => second.score - first.score);
 
       const start = (page - 1) * limit;
-      const paginated = scored.slice(start, start + limit).map((s) => s.post);
-      const withExpressions = await attachExpressionsToPosts(paginated);
+      const pageIds = scored.slice(start, start + limit).map(({ id }) => id);
 
-      res.status(HttpStatusCode.Success).json(withExpressions);
+      if (pageIds.length === 0) {
+        res.status(HttpStatusCode.Success).json([]);
+        return;
+      }
+
+      const posts = await execNormalizedMany<APIPost>(
+        db.query.postsTable.findMany({
+          with: { author: { columns: publicUserColumns } },
+          where: inArray(postsTable.id, pageIds),
+        }),
+      );
+      const postsById = new Map(posts.map((post) => [String(post.id), post]));
+      const pagePosts = pageIds.flatMap(
+        (id) => postsById.get(id.toString()) ?? [],
+      );
+
+      const withHashtags = await attachHashtagsToPosts(pagePosts);
+      const engaged = await attachEngagementToPosts(withHashtags, user.id);
+      const hydrated = await attachExpressionsToPosts(engaged);
+
+      res.status(HttpStatusCode.Success).json(hydrated);
     } catch (err) {
       next(err);
     }

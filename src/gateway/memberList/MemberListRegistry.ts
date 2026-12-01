@@ -7,13 +7,12 @@ import {
   usersTable,
 } from "@mutualzz/database";
 import { and, eq } from "drizzle-orm";
-import type { Channel } from "amqplib";
 import {
+  ensureEventStream,
   type EventOpts,
   getChannelOverwrites,
   getSpace,
-  listenEvent,
-  RabbitMQ,
+  subscribeEvent,
 } from "@mutualzz/util";
 import { MEMBER_LIST_CHUNK_SIZE } from "@mutualzz/validators";
 import { logger } from "../Logger.ts";
@@ -48,7 +47,7 @@ import {
 export const HIDE_OFFLINE_MEMBER_THRESHOLD = 1000;
 const DROP_DELAY_MS = 60_000;
 const FLUSH_DELAY_MS = 100;
-const REBUILD_AFTER_CHANNEL_LOSS_MS = 5_000;
+const REBUILD_AFTER_STREAM_LOSS_MS = 5_000;
 
 const MEMBER_LIST_EVENTS = new Set<string>([
   "SpaceMemberAdd",
@@ -143,7 +142,6 @@ const pendingBuilds = new Map<string, Promise<MemberListHandle>>();
 const buildBuffers = new Map<string, BuildBuffer>();
 const spaceListeners = new Map<Snowflake, Promise<() => unknown>>();
 const spaceEventChains = new Map<Snowflake, Promise<void>>();
-let eventChannel: Promise<Channel | undefined> | null = null;
 
 export function memberListKey(spaceId: Snowflake, listId: string) {
   return `${spaceId}:${listId}`;
@@ -231,36 +229,13 @@ export function groupSummaries(handle: MemberListHandle) {
   }));
 }
 
-function ensureEventChannel(): Promise<Channel | undefined> {
-  const connection = RabbitMQ.connection;
-  if (!connection) return Promise.resolve(undefined);
-
-  eventChannel ??= connection
-    .createChannel()
-    .then((channel) => {
-      RabbitMQ.attachChannelHandlers(channel, "memberList");
-      channel.on("close", () => {
-        eventChannel = null;
-        handleEventChannelLost();
-      });
-      return channel;
-    })
-    .catch((error: unknown) => {
-      eventChannel = null;
-      throw error;
-    });
-
-  return eventChannel;
-}
-
 function ensureSpaceListener(spaceId: Snowflake) {
   const existing = spaceListeners.get(spaceId);
   if (existing) return existing;
 
-  const listener = ensureEventChannel().then((channel) =>
-    listenEvent(spaceId, (event) => onSpaceEvent(spaceId, event), {
-      channel,
-      acknowledge: false,
+  const listener = ensureEventStream().then(() =>
+    subscribeEvent(spaceId, (event) => {
+      onSpaceEvent(spaceId, event);
     }),
   );
   spaceListeners.set(spaceId, listener);
@@ -285,10 +260,12 @@ function releaseSpaceListener(spaceId: Snowflake) {
   void listener.then((cancel) => cancel()).catch(() => undefined);
 }
 
-function handleEventChannelLost() {
-  logger.warn("[MemberList] event channel closed, rebuilding lists");
+export function rebuildAllLists() {
+  logger.warn("[MemberList] event stream lost, rebuilding lists");
 
   const staleHandles = [...lists.values()];
+  for (const listener of spaceListeners.values())
+    void listener.then((cancel) => cancel()).catch(() => undefined);
   lists.clear();
   spaceListeners.clear();
   spaceEventChains.clear();
@@ -301,7 +278,7 @@ function handleEventChannelLost() {
 
   setTimeout(() => {
     for (const handle of staleHandles) void rebuildStaleList(handle);
-  }, REBUILD_AFTER_CHANNEL_LOSS_MS).unref?.();
+  }, REBUILD_AFTER_STREAM_LOSS_MS).unref?.();
 }
 
 async function rebuildStaleList(staleHandle: MemberListHandle) {

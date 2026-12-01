@@ -23,13 +23,8 @@ function teardownListeners(ws: WebSocket) {
   try {
     if (ws.sessionId) removeSessionInventoryViewers(ws.sessionId);
 
-    const channel = ws.listenOptions?.channel;
-    if (channel) {
-      channel.close().catch?.(() => null);
-    } else {
-      Object.values(ws.events ?? {}).forEach((x) => x?.());
-      Object.values(ws.userSubscriptions ?? {}).forEach((x) => x?.());
-    }
+    Object.values(ws.events ?? {}).forEach((cancel) => cancel?.());
+    Object.values(ws.userSubscriptions ?? {}).forEach((cancel) => cancel());
 
     MemberListRegistry.unsubscribeSocket(ws);
     ws.events = {};
@@ -51,7 +46,8 @@ function copyAppState(from: WebSocket, to: WebSocket) {
   to.presenceSubs = from.presenceSubs ?? new Set();
   to.userSubscriptions = from.userSubscriptions ?? {};
   to.events = from.events ?? {};
-  to.listenOptions = from.listenOptions;
+  to.spaceChannels = from.spaceChannels;
+  to.hiddenChannels = from.hiddenChannels;
   to.memberListWindows = from.memberListWindows ?? new Map();
   to.sequence = from.sequence;
 }
@@ -126,6 +122,14 @@ export const SessionRuntime = {
     return sessions.has(sessionId);
   },
 
+  owns(ws: WebSocket): boolean {
+    return sessions.get(ws.sessionId)?.owner === ws;
+  },
+
+  owners(): WebSocket[] {
+    return [...sessions.values()].map((entry) => entry.owner);
+  },
+
   getSequence(sessionId: string): number | null {
     const entry = sessions.get(sessionId);
     if (!entry) return null;
@@ -174,7 +178,7 @@ export const SessionRuntime = {
         sessionId: ws.sessionId,
         userId: ws.userId,
         owner: ws,
-        live: null,
+        live: ws,
         expireTimer: null,
         sequence: ws.sequence ?? 0,
       };

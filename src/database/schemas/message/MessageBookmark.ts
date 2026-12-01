@@ -34,6 +34,7 @@ export const messageBookmarksTable = pgTable(
       table.createdAt.desc(),
     ),
     index("message_bookmarks_message_id_idx").on(table.messageId),
+    index("message_bookmarks_channel_id_idx").on(table.channelId),
   ],
 );
 

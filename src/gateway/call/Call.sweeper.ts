@@ -20,7 +20,7 @@ export class CallSweeper {
     if (!hasLock) return;
 
     try {
-      await CallService.sweepSoloTimeouts();
+      await CallService.sweepTimeouts();
     } catch (err) {
       logger.warn("Call sweep failed", err);
     }

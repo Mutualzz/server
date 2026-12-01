@@ -1,4 +1,5 @@
 import {
+  CALL_RING_TIMEOUT_MS,
   CALL_SOLO_TIMEOUT_MS,
   ChannelType,
   MessageType,
@@ -14,6 +15,7 @@ import {
   messagesTable,
 } from "@mutualzz/database";
 import { emitEvent } from "@mutualzz/util";
+import { getBlockedUserIds } from "@mutualzz/util/blocks.ts";
 import { and, eq } from "drizzle-orm";
 import { messageFlags } from "@mutualzz/bitfield";
 import { Logger } from "@mutualzz/logger";
@@ -29,6 +31,7 @@ import { Send } from "../util/Send";
 import { SessionRuntime } from "../util/SessionRuntime";
 import { VoiceStateRedis } from "../voice/VoiceState.redis";
 import { VoiceStateService } from "../voice/VoiceState.service";
+import type { VoiceState } from "../voice/VoiceState.types";
 import { CallRedis } from "./Call.redis";
 
 const logger = new Logger({ tag: "CallService" });
@@ -89,6 +92,63 @@ async function resolveJoinMute(
   };
 }
 
+interface EndCallOptions {
+  reason: string;
+  persistEnded: boolean;
+  missed: boolean;
+  maxOccupants?: number;
+}
+
+const wasAnswered = (call: APICall) =>
+  !!call.connected || call.accepted.length > 1;
+
+const resolveStatus = (call: APICall) =>
+  !call.connected && call.ringing.length > 0 ? "ringing" : "active";
+
+function startRinging(call: APICall, userId: string) {
+  call.ringing = [...call.ringing, userId];
+  call.ringingSince = { ...call.ringingSince, [userId]: Date.now() };
+}
+
+function stopRinging(call: APICall, userId: string) {
+  call.ringing = call.ringing.filter((id) => id !== userId);
+  if (call.ringingSince) delete call.ringingSince[userId];
+}
+
+function removeFromCall(call: APICall, userId: string) {
+  stopRinging(call, userId);
+  call.accepted = call.accepted.filter((id) => id !== userId);
+}
+
+function expireRings(call: APICall, now: number) {
+  for (const userId of [...call.ringing]) {
+    const since = call.ringingSince?.[userId] ?? call.createdAt;
+    if (now - since >= CALL_RING_TIMEOUT_MS) stopRinging(call, userId);
+  }
+}
+
+function applyOccupants(call: APICall, states: VoiceState[]) {
+  let someoneJoined = false;
+
+  for (const state of states) {
+    const userId = String(state.userId);
+    stopRinging(call, userId);
+    if (call.accepted.includes(userId)) continue;
+    call.accepted.push(userId);
+    someoneJoined = true;
+  }
+
+  if (states.length >= 2) {
+    call.connected = true;
+    call.aloneSince = null;
+  } else if (
+    states.length === 1 &&
+    (call.aloneSince == null || someoneJoined)
+  ) {
+    call.aloneSince = Date.now();
+  }
+}
+
 export class CallService {
   static async createCall(
     socket: WebSocket,
@@ -129,6 +189,7 @@ export class CallService {
           reason: "empty",
           persistEnded: false,
           missed: false,
+          maxOccupants: 0,
         });
         const still = await CallRedis.getByChannel(channelId);
         if (still && String(still.id) === String(existing.id)) {
@@ -140,10 +201,15 @@ export class CallService {
       }
     }
 
-    const recipients = await this.listOpenRecipientIds(channelId);
+    const [recipients, blockedIds] = await Promise.all([
+      this.listOpenRecipientIds(channelId),
+      getBlockedUserIds(String(userId)),
+    ]);
     const ringing = silent
       ? []
-      : recipients.filter((id) => String(id) !== String(userId));
+      : recipients.filter(
+          (id) => String(id) !== String(userId) && !blockedIds.has(String(id)),
+        );
 
     if (!silent && ringing.length === 0) {
       await Send(socket, {
@@ -161,6 +227,9 @@ export class CallService {
       status: silent || ringing.length === 0 ? "active" : "ringing",
       silent,
       ringing: ringing.map(String),
+      ringingSince: Object.fromEntries(
+        ringing.map((ringUserId) => [String(ringUserId), now]),
+      ),
       accepted: [String(userId)],
       createdAt: now,
       aloneSince: now,
@@ -256,7 +325,8 @@ export class CallService {
       const channelId = String(callId).slice("pending:".length);
       call = await CallRedis.getByChannel(channelId);
       if ((!call || call.status === "ended") && action === "cancel") {
-        await CallRedis.setCancelIntent(channelId, userId);
+        if (await this.canJoinDmCall(channelId, userId))
+          await CallRedis.setCancelIntent(channelId, userId);
         return;
       }
     }
@@ -265,7 +335,7 @@ export class CallService {
         const channelId = String(callId).startsWith("pending:")
           ? String(callId).slice("pending:".length)
           : null;
-        if (channelId) {
+        if (channelId && (await this.canJoinDmCall(channelId, userId))) {
           await CallRedis.setCancelIntent(channelId, userId);
         }
       }
@@ -288,150 +358,127 @@ export class CallService {
   }
 
   static async onVoiceOccupancyChanged(channelId: Snowflake) {
-    const call = await CallRedis.getByChannel(channelId);
-    if (!call || call.status === "ended") return;
+    try {
+      const current = await CallRedis.getByChannel(channelId);
+      if (!current || current.status === "ended") return;
 
-    let states = await VoiceStateRedis.listChannelStates(null, channelId);
-    let count = states.length;
-
-    if (count >= 2) {
-      states = await VoiceStateRedis.listChannelStates(null, channelId);
-      count = states.length;
-    }
-
-    let acceptedChanged = false;
-    const ringingCleared: string[] = [];
-    for (const state of states) {
-      const uid = String(state.userId);
-      if (!call.accepted.includes(uid)) {
-        call.accepted.push(uid);
-        acceptedChanged = true;
-      }
-      if (call.ringing.includes(uid)) {
-        call.ringing = call.ringing.filter((id) => id !== uid);
-        await CallRedis.removeFromRinging(call.id, uid);
-        ringingCleared.push(uid);
-        acceptedChanged = true;
-      }
-    }
-
-    if (ringingCleared.length > 0) {
-      void cancelCallPushNotifications({
-        callId: call.id,
-        channelId: call.channelId,
-        recipientIds: ringingCleared,
-      }).catch((err) => {
-        logger.warn("Failed to cancel call push", err);
+      let isEmpty = false;
+      const call = await this.updateCall(current.id, async (latest) => {
+        const states = await VoiceStateRedis.listChannelStates(null, channelId);
+        isEmpty = states.length === 0;
+        applyOccupants(latest, states);
       });
-    }
 
-    if (count === 0) {
-      await this.endEmptyCall(call);
-      return;
+      if (call && isEmpty) await this.endEmptyCall(call);
+    } catch (err) {
+      logger.warn("Failed to update call occupancy", err);
     }
+  }
 
-    if (count === 1) {
-      const refreshAloneSince =
-        call.aloneSince == null || call.connected || acceptedChanged;
-      if (refreshAloneSince) {
-        call.aloneSince = Date.now();
-        await CallRedis.save(call);
-        await emitEvent({
-          event: "CallUpdate",
-          channel_id: call.channelId,
-          data: call,
-        });
+  static async sweepTimeouts() {
+    const callIds = await CallRedis.listActiveCallIds();
+
+    for (const callId of callIds) {
+      try {
+        await this.sweepCall(callId);
+      } catch (err) {
+        logger.warn(`Failed to sweep call ${callId}`, err);
       }
+    }
+  }
+
+  private static async sweepCall(callId: Snowflake) {
+    const current = await CallRedis.get(callId);
+    if (!current) {
+      await CallRedis.dropActive(callId);
       return;
     }
 
-    if (
-      call.aloneSince != null ||
-      call.status === "ringing" ||
-      acceptedChanged ||
-      !call.connected
-    ) {
-      call.aloneSince = null;
-      call.status = "active";
-      call.connected = true;
-      await CallRedis.save(call);
+    const now = Date.now();
+    let states: VoiceState[] = [];
+    const call = await this.updateCall(callId, async (latest) => {
+      states = await VoiceStateRedis.listChannelStates(null, latest.channelId);
+      applyOccupants(latest, states);
+      expireRings(latest, now);
+    });
+    if (!call || states.length >= 2) return;
+
+    if (states.length === 0) {
+      if (now - call.createdAt >= 2_000) await this.endEmptyCall(call);
+      return;
+    }
+
+    const answered = wasAnswered(call);
+    const missed = !call.silent && !answered;
+    const nobodyAnswered = missed && call.ringing.length === 0;
+    const aloneTooLong =
+      call.aloneSince != null && now - call.aloneSince >= call.soloTimeoutMs;
+    if (!nobodyAnswered && !aloneTooLong) return;
+
+    const ended = await this.endCall(call, {
+      reason: missed ? "ring_timeout" : "solo_timeout",
+      persistEnded: answered,
+      missed,
+      maxOccupants: 1,
+    });
+
+    if (ended && !missed)
+      await this.sendEphemeral(
+        call.channelId,
+        String(states[0].userId),
+        SOLO_EPHEMERAL,
+      );
+  }
+
+  private static async updateCall(
+    callId: Snowflake,
+    mutate: (call: APICall) => Promise<void> | void,
+  ): Promise<APICall | null> {
+    return CallRedis.withLock(callId, async () => {
+      const call = await CallRedis.get(callId);
+      if (!call || call.status === "ended") return null;
+
+      const before = JSON.stringify(call);
+      const previousRinging = [...call.ringing];
+      const previousAccepted = [...call.accepted];
+
+      await mutate(call);
+      call.status = resolveStatus(call);
+
+      if (JSON.stringify(call) === before) return call;
+      if (!(await CallRedis.save(call))) return null;
+
       await emitEvent({
         event: "CallUpdate",
         channel_id: call.channelId,
         data: call,
       });
-    }
+
+      const removedIds = new Set([
+        ...previousRinging.filter((id) => !call.ringing.includes(id)),
+        ...previousAccepted.filter((id) => !call.accepted.includes(id)),
+      ]);
+      await Promise.all(
+        [...removedIds].map((userId) =>
+          emitEvent({ event: "CallUpdate", user_id: userId, data: call }),
+        ),
+      );
+      this.cancelPush(call, [...removedIds]);
+
+      return call;
+    });
   }
 
-  static async sweepSoloTimeouts() {
-    const callIds = await CallRedis.listActiveCallIds();
-    const now = Date.now();
+  private static cancelPush(call: APICall, recipientIds: string[]) {
+    if (recipientIds.length === 0) return;
 
-    for (const callId of callIds) {
-      const call = await CallRedis.get(callId);
-      if (!call) {
-        await CallRedis.dropActive(callId);
-        continue;
-      }
-      if (call.status === "ended") {
-        await CallRedis.delete(call);
-        continue;
-      }
-
-      const states = await VoiceStateRedis.listChannelStates(
-        null,
-        call.channelId,
-      );
-
-      if (states.length === 0) {
-        if (now - call.createdAt < 2_000) continue;
-        await this.endEmptyCall(call);
-        continue;
-      }
-
-      if (states.length === 1) {
-        if (call.aloneSince == null) {
-          call.aloneSince = now;
-          await CallRedis.save(call);
-          continue;
-        }
-        if (now - call.aloneSince < call.soloTimeoutMs) continue;
-
-        const lone = states[0];
-        const loneUserId = String(lone.userId);
-        const unansweredRing =
-          call.status === "ringing" ||
-          (call.accepted.length <= 1 && call.ringing.length > 0);
-
-        if (!unansweredRing) {
-          await this.sendEphemeral(call.channelId, loneUserId, SOLO_EPHEMERAL);
-        }
-
-        await this.endCall(call, {
-          reason: unansweredRing ? "ring_timeout" : "solo_timeout",
-          persistEnded:
-            !unansweredRing && (!!call.connected || call.accepted.length > 1),
-          missed: !call.silent && unansweredRing && call.accepted.length <= 1,
-        });
-        continue;
-      }
-
-      if (
-        call.aloneSince != null ||
-        call.status === "ringing" ||
-        !call.connected
-      ) {
-        call.aloneSince = null;
-        call.status = "active";
-        call.connected = true;
-        await CallRedis.save(call);
-        await emitEvent({
-          event: "CallUpdate",
-          channel_id: call.channelId,
-          data: call,
-        });
-      }
-    }
+    void cancelCallPushNotifications({
+      callId: call.id,
+      channelId: call.channelId,
+      recipientIds,
+    }).catch((err) => {
+      logger.warn("Failed to cancel call push", err);
+    });
   }
 
   static async listActiveCallsForChannels(
@@ -502,69 +549,46 @@ export class CallService {
       return;
     }
 
-    if (inRinging) {
-      call.ringing = call.ringing.filter((id) => id !== uid);
-      await CallRedis.removeFromRinging(call.id, uid);
-    }
-    if (inAccepted) {
-      call.accepted = call.accepted.filter((id) => id !== uid);
-    }
+    const updated = await this.updateCall(call.id, (latest) =>
+      removeFromCall(latest, uid),
+    );
 
-    if (call.ringing.length === 0 && call.accepted.length === 0) {
-      await this.endCall(call, {
+    if (
+      updated &&
+      updated.ringing.length === 0 &&
+      updated.accepted.length === 0
+    )
+      await this.endCall(updated, {
         reason: "empty",
         persistEnded: false,
         missed: false,
+        maxOccupants: 0,
       });
-      return;
-    }
-
-    if (
-      othersInVoice.length <= 1 &&
-      (call.aloneSince == null || call.connected)
-    ) {
-      call.aloneSince = Date.now();
-    }
-
-    await CallRedis.save(call);
-    await emitEvent({
-      event: "CallUpdate",
-      channel_id: call.channelId,
-      data: call,
-    });
-    await emitEvent({
-      event: "CallUpdate",
-      user_id: uid,
-      data: call,
-    });
   }
 
   static async notifyUserOfActiveCall(channelId: Snowflake, userId: Snowflake) {
-    const call = await CallRedis.getByChannel(channelId);
-    if (!call || call.status === "ended") return;
+    const current = await CallRedis.getByChannel(channelId);
+    if (!current || current.status === "ended") return;
 
     const uid = String(userId);
-    if (
-      call.status === "ringing" &&
-      !call.silent &&
-      !call.ringing.includes(uid) &&
-      String(call.initiatorId) !== uid
-    ) {
-      call.ringing = [...call.ringing, uid];
-      await CallRedis.addToRinging(call.id, uid);
-      await CallRedis.save(call);
-      await emitEvent({
-        event: "CallUpdate",
-        channel_id: call.channelId,
-        data: call,
-      });
-      void this.sendRingPush({
-        ...call,
-        ringing: [uid],
-      }).catch((err) => {
+    let startedRinging = false;
+    const call = await this.updateCall(current.id, (latest) => {
+      if (
+        latest.status !== "ringing" ||
+        latest.silent ||
+        latest.ringing.includes(uid) ||
+        String(latest.initiatorId) === uid
+      )
+        return;
+      startRinging(latest, uid);
+      startedRinging = true;
+    });
+    if (!call) return;
+
+    if (startedRinging)
+      void this.sendRingPush(call, [uid]).catch((err) => {
         logger.warn("Failed to send call push", err);
       });
-    }
 
     await emitEvent({
       event: "CallCreate",
@@ -581,7 +605,7 @@ export class CallService {
     if (!call || call.status === "ended") return;
     await this.endCall(call, {
       reason,
-      persistEnded: !!call.connected || call.accepted.length > 1,
+      persistEnded: wasAnswered(call),
       missed: false,
     });
   }
@@ -639,13 +663,7 @@ export class CallService {
       d: live,
     });
 
-    void cancelCallPushNotifications({
-      callId: live.id,
-      channelId: live.channelId,
-      recipientIds: [String(socket.userId)],
-    }).catch((err) => {
-      logger.warn("Failed to cancel call push", err);
-    });
+    this.cancelPush(live, [String(socket.userId)]);
   }
 
   private static async isUserInDmVoice(
@@ -718,8 +736,16 @@ export class CallService {
       return;
     }
 
-    const latest = await CallRedis.get(call.id);
-    if (!latest || latest.status === "ended") {
+    const updated = await this.updateCall(call.id, async (latest) => {
+      stopRinging(latest, userId);
+      if (!latest.accepted.includes(userId)) latest.accepted.push(userId);
+      applyOccupants(
+        latest,
+        await VoiceStateRedis.listChannelStates(null, latest.channelId),
+      );
+    });
+
+    if (!updated) {
       await VoiceStateService.kickMemberFromVoice(
         null,
         userId,
@@ -729,36 +755,7 @@ export class CallService {
       return;
     }
 
-    latest.ringing = latest.ringing.filter((id) => id !== userId);
-    if (!latest.accepted.includes(userId)) {
-      latest.accepted.push(userId);
-    }
-    latest.status = latest.ringing.length > 0 ? "ringing" : "active";
-    const occupants = await VoiceStateRedis.listChannelStates(
-      null,
-      latest.channelId,
-    );
-    latest.aloneSince = occupants.length <= 1 ? Date.now() : null;
-    if (occupants.length >= 2) {
-      latest.connected = true;
-    }
-
-    await CallRedis.removeFromRinging(latest.id, userId);
-    await CallRedis.save(latest);
-
-    await emitEvent({
-      event: "CallUpdate",
-      channel_id: latest.channelId,
-      data: latest,
-    });
-
-    void cancelCallPushNotifications({
-      callId: latest.id,
-      channelId: latest.channelId,
-      recipientIds: [userId],
-    }).catch((err) => {
-      logger.warn("Failed to cancel call push", err);
-    });
+    this.cancelPush(updated, [userId]);
   }
 
   private static async decline(call: APICall, userId: string) {
@@ -767,89 +764,48 @@ export class CallService {
 
     if (!inRinging && !inAccepted) return;
 
-    if (inRinging) {
-      call.ringing = call.ringing.filter((id) => id !== userId);
-      await CallRedis.removeFromRinging(call.id, userId);
-    }
-
-    if (inAccepted && !inRinging) {
-      call.accepted = call.accepted.filter((id) => id !== userId);
+    if (!inRinging) {
       await VoiceStateService.kickMemberFromVoice(
         null,
         userId,
         "left call",
         call.channelId,
       );
-      void cancelCallPushNotifications({
-        callId: call.id,
-        channelId: call.channelId,
-        recipientIds: [userId],
-      }).catch((err) => {
-        logger.warn("Failed to cancel call push", err);
-      });
 
-      if (call.ringing.length === 0 && call.accepted.length === 0) {
-        await this.endCall(call, {
-          reason: "empty",
-          persistEnded: !!call.connected,
-          missed: false,
-        });
-        return;
-      }
-
-      const states = await VoiceStateRedis.listChannelStates(
-        null,
-        call.channelId,
+      const updated = await this.updateCall(call.id, (latest) =>
+        removeFromCall(latest, userId),
       );
-      if (states.length <= 1 && (call.aloneSince == null || call.connected)) {
-        call.aloneSince = Date.now();
-      }
-      await CallRedis.save(call);
-      await emitEvent({
-        event: "CallUpdate",
-        channel_id: call.channelId,
-        data: call,
-      });
-      await emitEvent({
-        event: "CallUpdate",
-        user_id: userId,
-        data: call,
-      });
+      if (
+        updated &&
+        updated.ringing.length === 0 &&
+        updated.accepted.length === 0
+      )
+        await this.endCall(updated, {
+          reason: "empty",
+          persistEnded: !!updated.connected,
+          missed: false,
+          maxOccupants: 0,
+        });
       return;
     }
 
     const channel = await db.query.channelsTable.findFirst({
       where: eq(channelsTable.id, BigInt(call.channelId)),
     });
-    const isDm = channel?.type === ChannelType.DM;
 
-    if (isDm || (call.ringing.length === 0 && call.accepted.length <= 1)) {
-      await CallRedis.save(call);
-      await this.endCall(call, {
-        reason: "declined",
-        persistEnded: false,
-        missed: !call.silent,
-      });
-      return;
+    if (channel?.type !== ChannelType.DM) {
+      const updated = await this.updateCall(call.id, (latest) =>
+        stopRinging(latest, userId),
+      );
+      if (!updated || updated.ringing.length > 0 || updated.accepted.length > 1)
+        return;
     }
 
-    await CallRedis.save(call);
-    await emitEvent({
-      event: "CallUpdate",
-      channel_id: call.channelId,
-      data: call,
-    });
-    await emitEvent({
-      event: "CallUpdate",
-      user_id: userId,
-      data: call,
-    });
-    void cancelCallPushNotifications({
-      callId: call.id,
-      channelId: call.channelId,
-      recipientIds: [userId],
-    }).catch((err) => {
-      logger.warn("Failed to cancel call push", err);
+    await this.endCall(call, {
+      reason: "declined",
+      persistEnded: false,
+      missed: !call.silent,
+      maxOccupants: 1,
     });
   }
 
@@ -860,30 +816,9 @@ export class CallService {
     );
 
     if (states.length >= 2) {
-      const ringingRecipients = [...call.ringing];
-      await CallRedis.clearRinging(call);
-      call.ringing = [];
-      call.status = "active";
-      call.connected = true;
-      await CallRedis.save(call);
-      await emitEvent({
-        event: "CallUpdate",
-        channel_id: call.channelId,
-        data: call,
-      });
-      for (const recipientId of ringingRecipients) {
-        await emitEvent({
-          event: "CallUpdate",
-          user_id: recipientId,
-          data: call,
-        });
-      }
-      void cancelCallPushNotifications({
-        callId: call.id,
-        channelId: call.channelId,
-        recipientIds: ringingRecipients,
-      }).catch((err) => {
-        logger.warn("Failed to cancel call push", err);
+      await this.updateCall(call.id, (latest) => {
+        for (const userId of [...latest.ringing]) stopRinging(latest, userId);
+        latest.connected = true;
       });
       return;
     }
@@ -891,10 +826,9 @@ export class CallService {
     const cancelledWhileRinging = call.status === "ringing";
     await this.endCall(call, {
       reason: cancelledWhileRinging ? "cancelled" : "empty",
-      persistEnded:
-        !cancelledWhileRinging &&
-        (!!call.connected || call.accepted.length > 1),
+      persistEnded: !cancelledWhileRinging && wasAnswered(call),
       missed: false,
+      maxOccupants: 1,
     });
   }
 
@@ -914,57 +848,49 @@ export class CallService {
     const emptyWhileRinging = call.status === "ringing";
     await this.endCall(call, {
       reason: emptyWhileRinging ? "cancelled" : "empty",
-      persistEnded:
-        !emptyWhileRinging && (!!call.connected || call.accepted.length > 1),
+      persistEnded: !emptyWhileRinging && wasAnswered(call),
       missed: false,
+      maxOccupants: 0,
     });
   }
 
   private static async endCall(
     call: APICall,
-    options: {
-      reason: string;
-      persistEnded: boolean;
-      missed: boolean;
-    },
-  ) {
-    const claimed = await CallRedis.claimEnd(call.id);
-    if (!claimed) return;
+    options: EndCallOptions,
+  ): Promise<boolean> {
+    const current = await CallRedis.withLock(call.id, async () => {
+      const latest = await CallRedis.get(call.id);
+      if (!latest || latest.status === "ended") return null;
 
-    const current = await CallRedis.get(call.id);
-    if (!current || current.status === "ended") {
-      await CallRedis.releaseEndClaim(call.id);
-      return;
-    }
-
-    if (options.reason === "empty") {
-      const occupants = await VoiceStateRedis.listChannelStates(
-        null,
-        current.channelId,
-      );
-      if (occupants.length > 0) {
-        await CallRedis.releaseEndClaim(current.id);
-        return;
+      if (options.maxOccupants != null) {
+        const occupants = await VoiceStateRedis.listChannelStates(
+          null,
+          latest.channelId,
+        );
+        if (occupants.length > options.maxOccupants) return null;
       }
-    }
 
-    const ringingRecipients = [...current.ringing];
-    const acceptedRecipients = [...current.accepted];
-    current.status = "ended";
-    await CallRedis.clearRinging({ ...current, ringing: ringingRecipients });
-    current.ringing = [];
-    await CallRedis.delete(current);
+      await CallRedis.delete(latest);
+      return latest;
+    });
+    if (!current) return false;
 
     const participantIds = new Set<string>([
       String(current.initiatorId),
-      ...acceptedRecipients.map(String),
-      ...ringingRecipients.map(String),
+      ...current.accepted.map(String),
+      ...current.ringing.map(String),
     ]);
+    const ended: APICall = {
+      ...current,
+      status: "ended",
+      ringing: [],
+      ringingSince: {},
+    };
 
     await emitEvent({
       event: "CallDelete",
-      channel_id: current.channelId,
-      data: { ...current, reason: options.reason },
+      channel_id: ended.channelId,
+      data: { ...ended, reason: options.reason },
     });
 
     await Promise.all(
@@ -972,22 +898,16 @@ export class CallService {
         emitEvent({
           event: "CallDelete",
           user_id: participantId,
-          data: { ...current, reason: options.reason },
+          data: { ...ended, reason: options.reason },
         }),
       ),
     );
 
-    await this.kickChannelOccupants(current.channelId);
+    await this.kickChannelOccupants(ended.channelId);
 
-    void VoiceStateService.emitChannelVoiceStateSync(null, current.channelId);
+    void VoiceStateService.emitChannelVoiceStateSync(null, ended.channelId);
 
-    void cancelCallPushNotifications({
-      callId: current.id,
-      channelId: current.channelId,
-      recipientIds: [...participantIds],
-    }).catch((err) => {
-      logger.warn("Failed to cancel call push", err);
-    });
+    this.cancelPush(ended, [...participantIds]);
 
     if (options.missed) {
       const initiator = await getUser(current.initiatorId);
@@ -1006,6 +926,8 @@ export class CallService {
         MessageType.CallEnded,
       );
     }
+
+    return true;
   }
 
   private static async persistCallMessage(
@@ -1092,7 +1014,10 @@ export class CallService {
     }
   }
 
-  private static async sendRingPush(call: APICall) {
+  private static async sendRingPush(
+    call: APICall,
+    recipientIds: string[] = call.ringing,
+  ) {
     const live = await CallRedis.get(call.id);
     if (!live || live.status === "ended" || live.ringing.length === 0) return;
 
@@ -1116,7 +1041,7 @@ export class CallService {
       channelType: channel.type,
       callerId: live.initiatorId,
       callerName,
-      recipientIds: live.ringing,
+      recipientIds: live.ringing.filter((id) => recipientIds.includes(id)),
     });
   }
 
@@ -1145,7 +1070,18 @@ export class CallService {
       ),
     });
 
-    return !!recipient;
+    if (!recipient) return false;
+    if (channel.type === ChannelType.GroupDM) return true;
+
+    const [others, blockedIds] = await Promise.all([
+      db.query.channelRecipientsTable.findMany({
+        columns: { userId: true },
+        where: eq(channelRecipientsTable.channelId, BigInt(channelId)),
+      }),
+      getBlockedUserIds(String(userId)),
+    ]);
+
+    return !others.some((other) => blockedIds.has(other.userId.toString()));
   }
 
   private static async listOpenRecipientIds(channelId: Snowflake) {

@@ -14,6 +14,7 @@ import {
   renderApplicationIcon,
   sendIcon,
 } from "./applications.controller";
+import { limitRender, resizeSquare } from "../utils/render";
 
 const LOCAL_ASSETS_DIR = path.join(
   import.meta.dirname,
@@ -59,6 +60,7 @@ export default class AppIconsController {
           );
 
         const result = await renderApplicationIcon(
+          req,
           id,
           applicationIcon,
           format,
@@ -95,14 +97,14 @@ export default class AppIconsController {
 
           if (size && !isNaN(Number(size))) {
             const numericSize = Number(size);
-            image = image.resize({
-              width: numericSize,
-              height: numericSize,
-              fit: "cover",
-            });
+            image = await resizeSquare(image, originalBuffer, numericSize);
           }
 
-          outputBuffer = await image.toBuffer();
+          outputBuffer = await limitRender(
+            req,
+            { source: originalBuffer, size },
+            () => image.toBuffer(),
+          );
         }
 
         appIconCache.set(cacheKey, outputBuffer);

@@ -1,3 +1,4 @@
+import { toPublicCodedLinks } from "./publicCodedLinks.ts";
 import { messageReactionsTable } from "@mutualzz/database";
 import { db } from "@mutualzz/database";
 import {
@@ -240,9 +241,27 @@ export async function hydrateMessagesForResponse<T extends APIMessage>(
   viewerUserId: string,
   resolveExpressionContent = true,
 ): Promise<T[]> {
+  const sameChannelMessages = messages.map((message) => {
+    const hasForeignReply =
+      !!message.repliedTo &&
+      String(message.repliedTo.channelId) !== String(message.channelId);
+    const repliedTo = hasForeignReply ? null : message.repliedTo;
+
+    return {
+      ...message,
+      repliedTo: repliedTo?.codedLinks
+        ? {
+            ...repliedTo,
+            codedLinks: toPublicCodedLinks(repliedTo.codedLinks),
+          }
+        : repliedTo,
+      codedLinks: message.codedLinks && toPublicCodedLinks(message.codedLinks),
+    };
+  });
+
   const withExpressions = resolveExpressionContent
     ? await Promise.all(
-        messages.map(async (message) => ({
+        sameChannelMessages.map(async (message) => ({
           ...message,
           expressions: await resolveExpressions(
             message.content ?? "",
@@ -251,7 +270,7 @@ export async function hydrateMessagesForResponse<T extends APIMessage>(
           expressionIds: (message.expressionIds ?? []).map((id) => id.toString()),
         })),
       )
-    : messages;
+    : sameChannelMessages;
 
   const withMembers = await attachAuthorMembers(withExpressions);
   return attachReactionsToMessages(withMembers, viewerUserId);

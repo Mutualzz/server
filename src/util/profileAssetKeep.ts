@@ -1,33 +1,69 @@
 import {
   db,
+  spaceMemberProfilesTable,
+  spaceMemberProfileVersionsTable,
   spaceMembersTable,
   userProfilesTable,
   userProfileVersionsTable,
 } from "@mutualzz/database";
+import type {
+  APISpaceMemberProfile,
+  APISpaceMemberProfileSnapshot,
+} from "@mutualzz/types";
 import { eq } from "drizzle-orm";
 import type { ProfileAssetSource } from "./profileAssets";
+
+export const toSpaceProfileAssetSource = (
+  source:
+    | Pick<
+        APISpaceMemberProfile,
+        | "backgroundImage"
+        | "pageFontFamily"
+        | "displayNameStyle"
+        | "profileMusic"
+        | "blocks"
+      >
+    | APISpaceMemberProfileSnapshot,
+): ProfileAssetSource => ({
+  backgroundImage: source.backgroundImage,
+  pageFontFamily: source.pageFontFamily,
+  displayNameStyle: source.displayNameStyle,
+  profileMusic: source.profileMusic,
+  blocks: source.blocks ?? [],
+  banner: "banner" in source ? source.banner : null,
+  images: "avatar" in source && source.avatar ? [source.avatar] : [],
+});
 
 export const loadUserAssetKeepSources = async (
   userId: string,
 ): Promise<ProfileAssetSource[]> => {
   const userKey = BigInt(userId);
 
-  const [profile, versions, memberships] = await Promise.all([
-    db.query.userProfilesTable.findFirst({
-      where: eq(userProfilesTable.userId, userKey),
-    }),
-    db
-      .select({ snapshot: userProfileVersionsTable.snapshot })
-      .from(userProfileVersionsTable)
-      .where(eq(userProfileVersionsTable.userId, userKey)),
-    db
-      .select({
-        avatar: spaceMembersTable.avatar,
-        banner: spaceMembersTable.banner,
-      })
-      .from(spaceMembersTable)
-      .where(eq(spaceMembersTable.userId, userKey)),
-  ]);
+  const [profile, versions, memberships, spaceProfiles, spaceVersions] =
+    await Promise.all([
+      db.query.userProfilesTable.findFirst({
+        where: eq(userProfilesTable.userId, userKey),
+      }),
+      db
+        .select({ snapshot: userProfileVersionsTable.snapshot })
+        .from(userProfileVersionsTable)
+        .where(eq(userProfileVersionsTable.userId, userKey)),
+      db
+        .select({
+          avatar: spaceMembersTable.avatar,
+          banner: spaceMembersTable.banner,
+        })
+        .from(spaceMembersTable)
+        .where(eq(spaceMembersTable.userId, userKey)),
+      db
+        .select()
+        .from(spaceMemberProfilesTable)
+        .where(eq(spaceMemberProfilesTable.userId, userKey)),
+      db
+        .select({ snapshot: spaceMemberProfileVersionsTable.snapshot })
+        .from(spaceMemberProfileVersionsTable)
+        .where(eq(spaceMemberProfileVersionsTable.userId, userKey)),
+    ]);
 
   const memberImages = memberships.flatMap((membership) =>
     [membership.avatar, membership.banner].filter(
@@ -39,5 +75,9 @@ export const loadUserAssetKeepSources = async (
     ...(profile ? [profile] : []),
     ...versions.map((version) => version.snapshot),
     { images: memberImages },
+    ...spaceProfiles.map(toSpaceProfileAssetSource),
+    ...spaceVersions.map((version) =>
+      toSpaceProfileAssetSource(version.snapshot),
+    ),
   ];
 };

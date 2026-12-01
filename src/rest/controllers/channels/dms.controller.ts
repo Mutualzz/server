@@ -6,21 +6,42 @@ import {
   fireAndForgetAll,
   generateHash,
   getChannel,
+  isChannelRecipient,
+  publicUserColumns,
   s3Client,
   Snowflake,
 } from "@mutualzz/util";
-import { channelRecipientsTable, channelsTable, db, usersTable, } from "@mutualzz/database";
+import { allowLongStatements, channelRecipientsTable, channelsTable, db, usersTable, } from "@mutualzz/database";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { deleteCache, setCache } from "@mutualzz/cache";
-import { imageFileValidator, validateChannelParamsDelete, validateDmChannelCreateBody, zMultipartCrop, } from "@mutualzz/validators";
+import { imageFileValidator, validateChannelParamsDelete, validateChannelParamsGet, validateDmChannelCreateBody, zMultipartCrop, } from "@mutualzz/validators";
 import { BitField, channelFlags } from "@mutualzz/bitfield";
 import sharp from "sharp";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
-import { VoiceStateService } from "../../../gateway/voice/VoiceState.service.ts";
-import { CallService } from "../../../gateway/call/Call.service.ts";
+import {
+  CallRemote,
+  VoiceRemote,
+} from "../../../gateway/Remote.ts";
 import { assertCanDm } from "@mutualzz/util/privacy.ts";
 import { assertNotBlocked } from "@mutualzz/util/blocks.ts";
+
+const deleteDmChannel = (channelId: string) =>
+  db.transaction(async (tx) => {
+    await allowLongStatements(tx);
+    await tx
+      .delete(channelsTable)
+      .where(eq(channelsTable.id, BigInt(channelId)));
+  });
+
+async function clearRecipientCaches(channelId: string, userIds: string[]) {
+  await Promise.all([
+    deleteCache("channel", channelId),
+    ...userIds.map((userId) =>
+      deleteCache("channelRecipient", `${channelId}:${userId}`),
+    ),
+  ]);
+}
 
 export default class DMsController {
   static async createDM(req: Request, res: Response, next: NextFunction) {
@@ -333,6 +354,56 @@ export default class DMsController {
     }
   }
 
+  static async reopen(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { user } = req;
+
+      const { channelId } = validateChannelParamsGet.parse(req.params);
+
+      const channel = await getChannel(channelId);
+      const isDirectMessage =
+        channel?.type === ChannelType.DM ||
+        channel?.type === ChannelType.GroupDM;
+
+      if (
+        !channel ||
+        !isDirectMessage ||
+        !(await isChannelRecipient(channelId, user.id))
+      )
+        throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
+
+      const reopened = await db
+        .update(channelRecipientsTable)
+        .set({ closed: false })
+        .where(
+          and(
+            eq(channelRecipientsTable.channelId, BigInt(channelId)),
+            eq(channelRecipientsTable.userId, BigInt(user.id)),
+            eq(channelRecipientsTable.closed, true),
+          ),
+        )
+        .returning({ channelId: channelRecipientsTable.channelId });
+
+      res.status(HttpStatusCode.Success).json(channel);
+
+      if (reopened.length > 0) {
+        fireAndForgetAll([
+          {
+            label: "event:ChannelCreate:reopen",
+            run: () =>
+              emitEvent({
+                event: "ChannelCreate",
+                user_id: user.id,
+                data: channel,
+              }),
+          },
+        ]);
+      }
+    } catch (err) {
+      next(err);
+    }
+  }
+
   static async closeDM(req: Request, res: Response, next: NextFunction) {
     try {
       const { user } = req;
@@ -391,8 +462,8 @@ export default class DMsController {
         {
           label: "voice+call:closeDM",
           run: async () => {
-            await CallService.endCallForChannel(channelId, "dm_closed");
-            await VoiceStateService.kickMemberFromVoice(
+            await CallRemote.endCallForChannel(channelId, "dm_closed");
+            await VoiceRemote.kickMemberFromVoice(
               null,
               user.id,
               "DM channel closed",
@@ -444,6 +515,8 @@ export default class DMsController {
           ),
         );
 
+      await clearRecipientCaches(channelId, [user.id]);
+
       // Transfer ownership or delete channel if empty
       if (channel.ownerId && BigInt(channel.ownerId) === BigInt(user.id)) {
         const nextOwner = await db.query.channelRecipientsTable.findFirst({
@@ -456,9 +529,7 @@ export default class DMsController {
             .set({ ownerId: nextOwner.userId })
             .where(eq(channelsTable.id, BigInt(channelId)));
         } else {
-          await db
-            .delete(channelsTable)
-            .where(eq(channelsTable.id, BigInt(channelId)));
+          await deleteDmChannel(channelId);
 
           res.status(HttpStatusCode.Success).json({ id: channelId });
 
@@ -479,7 +550,7 @@ export default class DMsController {
             {
               label: "voice:kickChannelFromVoice:deleteGroupDM",
               run: () =>
-                VoiceStateService.kickChannelFromVoice(
+                VoiceRemote.kickChannelFromVoice(
                   null,
                   channelId,
                   "Group DM deleted",
@@ -487,7 +558,7 @@ export default class DMsController {
             },
             {
               label: "call:endCallForChannel:deleteGroupDM",
-              run: () => CallService.endCallForChannel(channelId),
+              run: () => CallRemote.endCallForChannel(channelId),
             },
           ]);
 
@@ -526,13 +597,13 @@ export default class DMsController {
         {
           label: "voice+call:leaveGroupDM",
           run: async () => {
-            await VoiceStateService.kickMemberFromVoice(
+            await VoiceRemote.kickMemberFromVoice(
               null,
               user.id,
               "Left group DM",
               channelId,
             );
-            await CallService.detachUserFromCall(channelId, user.id);
+            await CallRemote.detachUserFromCall(channelId, user.id);
           },
         },
       ]);
@@ -567,9 +638,12 @@ export default class DMsController {
         .from(channelRecipientsTable)
         .where(eq(channelRecipientsTable.channelId, BigInt(channelId)));
 
-      await db
-        .delete(channelsTable)
-        .where(eq(channelsTable.id, BigInt(channelId)));
+      await deleteDmChannel(channelId);
+
+      await clearRecipientCaches(
+        channelId,
+        recipients.map(({ userId }) => userId.toString()),
+      );
 
       res.status(HttpStatusCode.Success).json({ id: channelId });
 
@@ -581,7 +655,7 @@ export default class DMsController {
         {
           label: "voice:kickChannelFromVoice:deleteGroupDM",
           run: () =>
-            VoiceStateService.kickChannelFromVoice(
+            VoiceRemote.kickChannelFromVoice(
               null,
               channelId,
               "Group DM deleted",
@@ -589,7 +663,7 @@ export default class DMsController {
         },
         {
           label: "call:endCallForChannel:deleteGroupDM",
-          run: () => CallService.endCallForChannel(channelId),
+          run: () => CallRemote.endCallForChannel(channelId),
         },
         ...recipients.map(({ userId }) => ({
           label: `event:ChannelDelete:${userId}`,
@@ -613,7 +687,7 @@ export default class DMsController {
 
       const { recipientId } = z
         .object({ recipientId: z.string() })
-        .parse(req.params);
+        .parse(req.body);
 
       if (recipientId === user.id)
         throw new HttpException(
@@ -673,7 +747,7 @@ export default class DMsController {
         .insert(channelRecipientsTable)
         .values({ channelId: BigInt(channelId), userId: BigInt(recipientId) });
 
-      await deleteCache("channel", channelId);
+      await clearRecipientCaches(channelId, [recipientId]);
 
       const fresh = await getChannel(channelId);
       if (!fresh)
@@ -689,7 +763,10 @@ export default class DMsController {
           label: "event:ChannelRecipientAdd:channel",
           run: async () => {
             const user = await db.query.usersTable
-              .findFirst({ where: eq(usersTable.id, BigInt(recipientId)) })
+              .findFirst({
+                columns: publicUserColumns,
+                where: eq(usersTable.id, BigInt(recipientId)),
+              })
               .then((r) => r ?? null);
 
             return emitEvent({
@@ -715,7 +792,7 @@ export default class DMsController {
         {
           label: "call:notifyActiveCall:recipient",
           run: () =>
-            CallService.notifyUserOfActiveCall(channelId, recipientId),
+            CallRemote.notifyUserOfActiveCall(channelId, recipientId),
         },
       ]);
     } catch (err) {
@@ -781,6 +858,8 @@ export default class DMsController {
           ),
         );
 
+      await clearRecipientCaches(channelId, [recipientId]);
+
       res.status(HttpStatusCode.Success).json({ id: channelId });
 
       fireAndForgetAll([
@@ -809,13 +888,13 @@ export default class DMsController {
         {
           label: "voice+call:removeRecipient",
           run: async () => {
-            await VoiceStateService.kickMemberFromVoice(
+            await VoiceRemote.kickMemberFromVoice(
               null,
               recipientId,
               "Removed from group DM",
               channelId,
             );
-            await CallService.detachUserFromCall(channelId, recipientId);
+            await CallRemote.detachUserFromCall(channelId, recipientId);
           },
         },
       ]);

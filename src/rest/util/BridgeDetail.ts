@@ -8,15 +8,13 @@ import {
   db,
 } from "@mutualzz/database";
 import {
-  connectedServerIds,
-  isBridgeOnline,
   linkedUsersByMinecraftUuids,
-  moderationServerIds,
-  playersForBridge,
-  serverStatusesForBridge,
+  MinecraftRemote,
+  serverSettingsOf,
+  setupTokenName,
   type BridgeRole,
 } from "@mutualzz/minecraft";
-import { DiscordBridgePeer } from "@mutualzz/bot/bridge/DiscordBridgePeer";
+import { DiscordRemote } from "@mutualzz/bot/bridge/DiscordRemote";
 import { and, eq, isNull } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import { isUnread, serializeBridge } from "@mutualzz/rest/util/Bridges.ts";
@@ -56,7 +54,20 @@ export class BridgesDetailHandler {
             })
           : [];
 
-      const onlinePlayers = playersForBridge(bridge.id.toString());
+      const bridgeId = bridge.id.toString();
+      const [
+        onlinePlayers,
+        hubConnected,
+        connectedServers,
+        serverStatuses,
+        moderationServers,
+      ] = await Promise.all([
+        MinecraftRemote.playersForBridge(bridgeId),
+        MinecraftRemote.isBridgeOnline(bridgeId),
+        MinecraftRemote.connectedServerIds(bridgeId),
+        MinecraftRemote.serverStatusesForBridge(bridgeId),
+        MinecraftRemote.moderationServerIds(bridgeId),
+      ]);
       const linkedByUuid = await linkedUsersByMinecraftUuids(
         onlinePlayers.map((p) => p.uuid),
       );
@@ -71,7 +82,7 @@ export class BridgesDetailHandler {
 
       const discordBindings = await Promise.all(
         bindings.map(async (b) => {
-          const names = await DiscordBridgePeer.resolveBindingNames(
+          const names = await DiscordRemote.resolveBindingNames(
             b.guildId,
             b.channelId,
           );
@@ -92,10 +103,10 @@ export class BridgesDetailHandler {
           lastAckedId: lastAckedId.length > 0 ? lastAckedId : null,
           unread: isUnread(bridge.lastMessageId, lastAckedId),
         }),
-        hubConnected: isBridgeOnline(bridge.id.toString()),
-        connectedServers: connectedServerIds(bridge.id.toString()),
-        serverStatuses: serverStatusesForBridge(bridge.id.toString()),
-        moderationServers: moderationServerIds(bridge.id.toString()),
+        hubConnected,
+        connectedServers,
+        serverStatuses,
+        moderationServers,
 
         onlinePlayers: onlinePlayers.map((p) => {
           const link =
@@ -118,6 +129,10 @@ export class BridgesDetailHandler {
           serverId: s.serverId,
           displayName: s.displayName,
           lastSeenAt: s.lastSeenAt ?? null,
+          ownToken: tokens.some(
+            (token) => token.name === setupTokenName(s.serverId),
+          ),
+          settings: role === "admin" ? serverSettingsOf(s) : undefined,
         })),
         discordBindings,
         voiceBindings: voiceBindings.map((b) => ({

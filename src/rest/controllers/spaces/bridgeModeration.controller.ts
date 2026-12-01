@@ -5,13 +5,12 @@ import {
   usersTable,
 } from "@mutualzz/database";
 import {
+  AppBridgePeer,
   deleteBanIfFullyLifted,
   markBanApplied,
   markBanRemoved,
-  moderateOnServers,
-  playersForBridge,
+  MinecraftRemote,
   removeMember,
-  resolvePlayerName,
 } from "@mutualzz/minecraft";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { Snowflake } from "@mutualzz/util";
@@ -42,7 +41,8 @@ export default class SpaceBridgeModerationController {
       );
 
       const bridgeId = bridge.id.toString();
-      const online = playersForBridge(bridgeId).find(
+      const onlinePlayers = await MinecraftRemote.playersForBridge(bridgeId);
+      const online = onlinePlayers.find(
         (player) => player.uuid.toLowerCase() === minecraftUuid,
       );
       if (!online) {
@@ -52,7 +52,7 @@ export default class SpaceBridgeModerationController {
         );
       }
 
-      const results = await moderateOnServers(
+      const results = await MinecraftRemote.moderateOnServers(
         bridgeId,
         [online.serverId],
         "kick",
@@ -78,7 +78,10 @@ export default class SpaceBridgeModerationController {
       );
 
       const bridgeId = bridge.id.toString();
-      const name = await resolvePlayerName(bridgeId, minecraftUuid);
+      const name = await MinecraftRemote.resolvePlayerName(
+        bridgeId,
+        minecraftUuid,
+      );
       if (!name) {
         throw new HttpException(
           HttpStatusCode.NotFound,
@@ -115,16 +118,22 @@ export default class SpaceBridgeModerationController {
       });
       if (link) await removeMember(bridge.id, link.userId);
 
-      const results = await moderateOnServers(bridgeId, "all", "ban", {
-        uuid: minecraftUuid,
-        name,
-        reason,
-      });
+      const results = await MinecraftRemote.moderateOnServers(
+        bridgeId,
+        "all",
+        "ban",
+        {
+          uuid: minecraftUuid,
+          name,
+          reason,
+        },
+      );
 
       await markBanApplied(
         ban.id,
         results.filter((result) => result.ok).map((result) => result.serverId),
       );
+      AppBridgePeer.emitBridgeServersUpdate(bridgeId, { bans: true });
       res.json({ results });
     } catch (error) {
       next(error);
@@ -162,7 +171,7 @@ export default class SpaceBridgeModerationController {
         );
       }
 
-      const results = await moderateOnServers(
+      const results = await MinecraftRemote.moderateOnServers(
         bridge.id.toString(),
         "all",
         "unban",
@@ -173,6 +182,9 @@ export default class SpaceBridgeModerationController {
         results.filter((result) => result.ok).map((result) => result.serverId),
       );
       await deleteBanIfFullyLifted(lifted.id);
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString(), {
+        bans: true,
+      });
 
       res.json({ results });
     } catch (error) {

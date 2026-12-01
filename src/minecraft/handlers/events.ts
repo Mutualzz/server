@@ -24,6 +24,7 @@ import type {
 import {
   findLinkByUuid,
   fromSession,
+  isPlayerOnSession,
   makeEventId,
   parseData,
   syncMinecraftPresence,
@@ -66,6 +67,7 @@ export const handlePlayerEvent = async (
   if (!player) return;
 
   const { uuid, name } = player;
+  const wasOnServer = isPlayerOnSession(session, uuid);
 
   if (type === "JOIN") {
     playerJoined(session.bridgeId, {
@@ -77,7 +79,7 @@ export const handlePlayerEvent = async (
     void deliverPendingEdits(session.bridgeId, session.serverId, uuid).catch(
       (err) => logger.error(`Edit delivery on join failed: ${err}`),
     );
-  } else {
+  } else if (wasOnServer) {
     playerLeft(session.bridgeId, uuid);
   }
 
@@ -85,16 +87,20 @@ export const handlePlayerEvent = async (
   if (link && type === "JOIN") {
     void ensureMember(session.bridgeId, link.userId);
   }
-  if (link && type === "LEAVE") {
-    void VoiceStateService.leaveFromMinecraft(link.userId.toString());
+  if (link && type === "LEAVE" && wasOnServer) {
+    void VoiceStateService.leaveFromMinecraft(
+      link.userId.toString(),
+      session.spaceId,
+    );
   }
 
-  void syncMinecraftPresence(
-    uuid,
-    session.bridgeId,
-    session.serverId,
-    type,
-  ).catch((err) => logger.debug(`presence sync failed: ${err}`));
+  if (type === "JOIN" || wasOnServer)
+    void syncMinecraftPresence(
+      uuid,
+      session.bridgeId,
+      session.serverId,
+      type,
+    ).catch((err) => logger.debug(`presence sync failed: ${err}`));
 
   const eventId = makeEventId(session, type.toLowerCase(), uuid);
   const data: BridgePlayerPayload = {

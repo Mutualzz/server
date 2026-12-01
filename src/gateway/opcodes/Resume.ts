@@ -3,7 +3,7 @@ import {
   type GatewayPayload,
   type RESTSession,
 } from "@mutualzz/types";
-import { getUser, redis } from "@mutualzz/util";
+import { getUser, RabbitMQ, redis } from "@mutualzz/util";
 import { gatewayResumePayload } from "@mutualzz/validators";
 import { setupListener } from "../Listener";
 import { logger } from "../Logger";
@@ -12,6 +12,8 @@ import {
   getBufferedMaxSeq,
   getDispatchesSince,
 } from "../util/SessionEventBuffer";
+import { isAccountBlocked } from "../util/AccountStatus";
+import { restoreHiddenChannels, syncAllSpaces } from "../util/HiddenChannels";
 import { Send } from "../util/Send";
 import { getSession, saveSession } from "../util/Session";
 import { SessionRuntime } from "../util/SessionRuntime";
@@ -32,6 +34,9 @@ async function failResume(socket: WebSocket, reason: string) {
 }
 
 export async function onResume(this: WebSocket, data: GatewayPayload) {
+  if (RabbitMQ.isEnabled() && !RabbitMQ.connection)
+    return this.close(GatewayCloseCodes.UnknownError, "Events unavailable");
+
   clearTimeout(this.readyTimeout);
 
   const parsed = gatewayResumePayload.safeParse(data.d);
@@ -73,8 +78,11 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
     return failResume(this, "Resume buffer miss");
   }
 
+  if (this.readyState !== this.OPEN) return;
+
   this.sessionId = resume.sessionId;
   this.userId = session.userId;
+  this.restSessionId = restSession.sessionId;
 
   const claimed = SessionRuntime.claim(resume.sessionId, this);
   if (!claimed) {
@@ -82,7 +90,7 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
   }
 
   const user = await getUser(this.userId, true);
-  if (!user) {
+  if (!user || isAccountBlocked(user)) {
     logger.error(`User not found for resume: ${this.userId}`);
     await SessionRuntime.destroy(resume.sessionId);
     return failResume(this, "Invalid session");
@@ -92,8 +100,12 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
   this.presenceSubs = this.presenceSubs ?? new Set();
 
   if (!claimed) {
-    await setupListener.call(this);
+    if (this.readyState !== this.OPEN) return;
+
     SessionRuntime.register(this);
+    await restoreHiddenChannels(this);
+    await setupListener.call(this);
+    syncAllSpaces(this);
   }
 
   setHeartbeat(this);
@@ -112,6 +124,11 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
   }
 
   await PresenceService.onSocketAuthenticated(this);
+  if (this.readyState !== this.OPEN) {
+    PresenceService.onSocketClose(this);
+    await PresenceService.onDisconnect(this.userId, this.sessionId);
+    return;
+  }
   void touchLastSeen(this.userId);
 
   await saveSession({

@@ -134,14 +134,22 @@ export type MinecraftClientOp =
   | "game_event"
   | "server_status"
   | "moderation_result"
-  | "inventory_edit_results";
+  | "settings_update"
+  | "inventory_edit_results"
+  | "setup"
+  | "setup_poll";
 
 export type MinecraftServerOp =
   | "hello"
+  | "settings"
+  | "settings_result"
   | "ready"
   | "heartbeat_ack"
   | "dispatch"
-  | "error";
+  | "error"
+  | "setup_code"
+  | "setup_result"
+  | "voice_rooms";
 
 export interface MinecraftPayload {
   op: MinecraftClientOp | MinecraftServerOp;

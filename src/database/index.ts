@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import JSONbig from "json-bigint";
 import { Pool, types } from "pg";
@@ -33,11 +34,22 @@ export let pool: Pool;
 
 const isDev = process.env.NODE_ENV === "development";
 
+const STATEMENT_TIMEOUT_MS = 30_000;
+const DEFAULT_POOL_SIZE = isDev ? 10 : 20;
+
+const poolSize = () => {
+  const configured = Number(process.env.DATABASE_POOL_SIZE);
+  return Number.isInteger(configured) && configured > 0
+    ? configured
+    : DEFAULT_POOL_SIZE;
+};
+
 const makePool = () => {
   logger.debug(`creating new pool for ${isDev ? "development" : "production"}`);
   return new Pool({
     connectionString: process.env.DATABASE,
-    max: 10,
+    max: poolSize(),
+    statement_timeout: STATEMENT_TIMEOUT_MS,
     idleTimeoutMillis: isDev ? 0 : 30_000, // close idle clients after 30s
     connectionTimeoutMillis: 10_000, // fail fast if DB not reachable
     keepAlive: true,
@@ -88,31 +100,21 @@ export const startDatabase = async () => {
   );
 };
 
+export type DatabaseTransaction = Parameters<
+  Parameters<typeof db.transaction>[0]
+>[0];
+
+export const allowLongStatements = (tx: DatabaseTransaction) =>
+  tx.execute(sql`set local statement_timeout = 0`);
+
 export const closeDatabase = async () => {
   if (!pool) {
     logger.warn("not initialized");
     return;
   }
+  if (pool.ending) return;
   await pool.end();
   logger.info("disconnected");
-};
-
-let hooksInstalled = false;
-export const initDatabaseShutdownHooks = () => {
-  if (hooksInstalled) return;
-  hooksInstalled = true;
-
-  const shutdown = async (signal: string) => {
-    try {
-      logger.info(`shutting down on ${signal}`);
-      await closeDatabase();
-    } finally {
-      process.exit(0);
-    }
-  };
-
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
 };
 
 export * from "./schemas";

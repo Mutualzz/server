@@ -32,6 +32,42 @@ export async function getBlockedUserIds(userId: string): Promise<Set<string>> {
   return blockedIds;
 }
 
+export async function getIdsBlockedByUser(
+  userId: string,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ otherUserId: relationshipsTable.otherUserId })
+    .from(relationshipsTable)
+    .where(
+      and(
+        eq(relationshipsTable.type, RelationshipType.Blocked),
+        eq(relationshipsTable.userId, BigInt(userId)),
+      ),
+    );
+
+  return new Set(rows.map((row) => row.otherUserId.toString()));
+}
+
+export async function filterOutBlockersOf(
+  authorId: string,
+  userIds: string[],
+): Promise<string[]> {
+  if (userIds.length === 0) return [];
+
+  const rows = await db
+    .select({ userId: relationshipsTable.userId })
+    .from(relationshipsTable)
+    .where(
+      and(
+        eq(relationshipsTable.type, RelationshipType.Blocked),
+        eq(relationshipsTable.otherUserId, BigInt(authorId)),
+      ),
+    );
+  const blockerIds = new Set(rows.map((row) => row.userId.toString()));
+
+  return userIds.filter((userId) => !blockerIds.has(userId));
+}
+
 export async function isBlockedBetween(
   userA: string,
   userB: string,
@@ -79,10 +115,39 @@ export async function assertUserVisible(
   }
 }
 
-export function filterByBlockedAuthors<
-  T extends { authorId: string | bigint | number },
->(items: T[], blockedIds: Set<string>): T[] {
+interface AuthoredItem {
+  authorId: string | bigint | number | null;
+}
+
+const isByBlockedAuthor = (item: AuthoredItem, blockedIds: Set<string>) =>
+  item.authorId !== null && blockedIds.has(item.authorId.toString());
+
+export function hasBlockedAuthor(
+  items: AuthoredItem[],
+  blockedIds: Set<string>,
+): boolean {
+  if (blockedIds.size === 0) return false;
+
+  return items.some((item) => isByBlockedAuthor(item, blockedIds));
+}
+
+export function filterByBlockedAuthors<T extends AuthoredItem>(
+  items: T[],
+  blockedIds: Set<string>,
+): T[] {
   if (blockedIds.size === 0) return items;
 
-  return items.filter((item) => !blockedIds.has(item.authorId.toString()));
+  return items.filter((item) => !isByBlockedAuthor(item, blockedIds));
+}
+
+export function hideBlockedReplies<
+  T extends { repliedTo?: AuthoredItem | null },
+>(messages: T[], blockedIds: Set<string>): T[] {
+  if (blockedIds.size === 0) return messages;
+
+  return messages.map((message) =>
+    message.repliedTo && isByBlockedAuthor(message.repliedTo, blockedIds)
+      ? { ...message, repliedTo: null }
+      : message,
+  );
 }

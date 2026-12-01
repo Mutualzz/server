@@ -3,7 +3,9 @@ import {
     GatewayOpcodes,
     type GatewayPayload,
 } from "@mutualzz/types";
-import { JSONReplacer } from "@mutualzz/util";
+import { logger } from "../Logger";
+import { encodeJson } from "./Codec";
+import { MAX_SOCKET_BACKLOG_BYTES } from "./Constants";
 import { bufferDispatchFromPayload } from "./SessionEventBuffer";
 import { SessionRuntime } from "./SessionRuntime";
 import { touchSessionSeq } from "./Session";
@@ -23,12 +25,13 @@ export function Send(socket: WebSocket, data: GatewayPayload) {
         payload.s != null &&
         payload.t
     ) {
-        bufferDispatchFromPayload(socket.sessionId, {
-            op: "Dispatch",
-            t: data.t,
-            d: data.d,
-            s: data.s,
-        });
+        if (data.t !== "Ready" && SessionRuntime.has(socket.sessionId))
+            bufferDispatchFromPayload(socket.sessionId, {
+                op: "Dispatch",
+                t: data.t,
+                d: data.d,
+                s: data.s,
+            });
 
         touchSessionSeq(socket.sessionId, payload.s);
         SessionRuntime.noteSequence(socket.sessionId, payload.s + 1);
@@ -49,16 +52,27 @@ export function Send(socket: WebSocket, data: GatewayPayload) {
             return reject(new Error("WebSocket is not open"));
         }
 
+        if (live.bufferedAmount > MAX_SOCKET_BACKLOG_BYTES) {
+            logger.warn(
+                `Closing slow client ${live.userId} (session ${live.sessionId}) with ${live.bufferedAmount} unsent bytes`,
+            );
+            live.terminate();
+            return resolve(null);
+        }
+
         if (!live.codec || !live.compressor || live.compress === "none") {
-            const json = JSON.stringify(payload, JSONReplacer);
-            live.send(json, (err) => (err ? reject(err) : resolve(null)));
+            live.send(encodeJson(payload), (err) => (err ? reject(err) : resolve(null)));
             return;
         }
 
         try {
             const encoded = live.codec.encode(payload);
-            const compressed = live.compressor.compress(encoded as any);
-            live.send(Buffer.from(compressed), { binary: true }, (err) =>
+            const compressed = live.compressor.compress(
+                encoded instanceof Uint8Array
+                    ? encoded
+                    : new Uint8Array(encoded),
+            );
+            live.send(compressed, { binary: true }, (err) =>
                 err ? reject(err) : resolve(null),
             );
         } catch (err) {

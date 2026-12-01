@@ -2,7 +2,7 @@ import { relations } from "drizzle-orm";
 import { channelMemberOverwritesTable, channelRoleOverwritesTable, } from "./ChannelPermissionOverwrite";
 import { channelRecipientsTable } from "./ChannelRecipient";
 import { channelsTable } from "./Channel";
-import { messagesTable } from "../Message";
+import { messagesTable } from "../message";
 import { spacesTable } from "../spaces";
 import { usersTable } from "../users";
 

@@ -4,10 +4,12 @@ import { and, eq } from "drizzle-orm";
 import type { IncomingMessage } from "http";
 import type { WebSocket } from "ws";
 import { VoiceStateService } from "../gateway/voice/VoiceState.service";
+import { AppBridgePeer } from "./AppBridgePeer";
 import { publishBridgeEvent } from "./BridgeBus";
 import { clearInFlightForSession } from "./InventoryEdits.ts";
 import { clearServerPlayers, playersForBridge } from "./OnlinePlayers";
 import { clearServerStatus } from "./ServerStatuses.ts";
+import { SETUP_CODE_TTL_SECONDS } from "./setupCodes";
 import { getSession, sendToSocket, unregisterSession } from "./SessionRegistry";
 import type { MinecraftPayload } from "./types";
 import {
@@ -17,6 +19,7 @@ import {
   handleServerStatus,
 } from "./handlers/events";
 import { handleIdentify } from "./handlers/identify";
+import { handleSettingsUpdate } from "./handlers/settings";
 import {
   handleEditResult,
   handleInventory,
@@ -24,6 +27,12 @@ import {
 } from "./handlers/inventory";
 import { handleLink } from "./handlers/link";
 import { handleModerationResult } from "./handlers/moderation";
+import {
+  createSetupState,
+  discardSetupState,
+  handleSetup,
+  handleSetupPoll,
+} from "./handlers/setup";
 import { findLinkByUuid, syncMinecraftPresence } from "./handlers/shared";
 import {
   handleVoiceJoin,
@@ -35,6 +44,7 @@ const logger = new Logger({ tag: "MinecraftWS" });
 
 const HEARTBEAT_INTERVAL = 15_000;
 const HEARTBEAT_TIMEOUT = 45_000;
+const UNIDENTIFIED_TIMEOUT = (SETUP_CODE_TTL_SECONDS + 60) * 1000;
 
 const touchServerLastSeen = async (bridgeId: string, serverId: string) => {
   await db
@@ -66,9 +76,14 @@ const parsePayload = (raw: WebSocket.RawData): MinecraftPayload | null => {
 
 export const onMinecraftConnection = (
   socket: WebSocket,
-  _req: IncomingMessage,
+  request: IncomingMessage,
 ) => {
   let identified = false;
+  const setupState = createSetupState(request);
+
+  const unidentifiedTimer = setTimeout(() => {
+    if (!identified) socket.close(4000, "Identify timeout");
+  }, UNIDENTIFIED_TIMEOUT);
 
   sendToSocket(socket, {
     op: "hello",
@@ -112,6 +127,14 @@ export const onMinecraftConnection = (
       }
 
       const session = getSession(socket);
+      if (!session && payload.op === "setup") {
+        await handleSetup(socket, setupState, payload);
+        return;
+      }
+      if (!session && payload.op === "setup_poll") {
+        await handleSetupPoll(socket, setupState);
+        return;
+      }
       if (!session) {
         sendToSocket(socket, {
           op: "error",
@@ -160,6 +183,9 @@ export const onMinecraftConnection = (
         case "server_status":
           await handleServerStatus(session, payload);
           break;
+        case "settings_update":
+          await handleSettingsUpdate(session, payload);
+          break;
         case "moderation_result":
           handleModerationResult(session, payload);
           break;
@@ -186,50 +212,61 @@ export const onMinecraftConnection = (
 
   socket.on("close", async () => {
     clearInterval(heartbeatTimer);
+    clearTimeout(unidentifiedTimer);
+    void discardSetupState(setupState).catch((err) =>
+      logger.debug(`setup code cleanup failed: ${err}`),
+    );
     const session = getSession(socket);
-    if (session) {
-      const removed = clearServerPlayers(session.bridgeId, session.serverId);
-      for (const player of removed) {
-        const link = await findLinkByUuid(player.uuid);
-        if (link) {
-          await VoiceStateService.leaveFromMinecraft(
-            link.userId.toString(),
+    try {
+      if (session) {
+        const removed = clearServerPlayers(session.bridgeId, session.serverId);
+        for (const player of removed) {
+          const link = await findLinkByUuid(player.uuid);
+          if (link) {
+            await VoiceStateService.leaveFromMinecraft(
+              link.userId.toString(),
+              session.spaceId,
+            ).catch((err) =>
+              logger.debug(`voice clear on disconnect failed: ${err}`),
+            );
+          }
+          void syncMinecraftPresence(
+            player.uuid,
+            session.bridgeId,
+            session.serverId,
+            "LEAVE",
           ).catch((err) =>
-            logger.debug(`voice clear on disconnect failed: ${err}`),
+            logger.debug(`presence clear on disconnect failed: ${err}`),
           );
         }
-        void syncMinecraftPresence(
-          player.uuid,
-          session.bridgeId,
-          session.serverId,
-          "LEAVE",
-        ).catch((err) =>
-          logger.debug(`presence clear on disconnect failed: ${err}`),
-        );
+        clearServerStatus(session.bridgeId, session.serverId);
+        clearInFlightForSession(session);
+        await publishBridgeEvent({
+          type: "SERVER_STATUS",
+          bridgeId: session.bridgeId,
+          sourceId: session.sessionId,
+          data: {
+            bridgeId: session.bridgeId,
+            serverId: session.serverId,
+            status: null,
+          },
+        });
+        await publishBridgeEvent({
+          type: "PRESENCE",
+          bridgeId: session.bridgeId,
+          sourceId: session.sessionId,
+          data: {
+            bridgeId: session.bridgeId,
+            players: playersForBridge(session.bridgeId),
+          },
+        });
       }
-      clearServerStatus(session.bridgeId, session.serverId);
-      clearInFlightForSession(session);
-      await publishBridgeEvent({
-        type: "SERVER_STATUS",
-        bridgeId: session.bridgeId,
-        sourceId: session.sessionId,
-        data: {
-          bridgeId: session.bridgeId,
-          serverId: session.serverId,
-          status: null,
-        },
-      });
-      await publishBridgeEvent({
-        type: "PRESENCE",
-        bridgeId: session.bridgeId,
-        sourceId: session.sessionId,
-        data: {
-          bridgeId: session.bridgeId,
-          players: playersForBridge(session.bridgeId),
-        },
-      });
+    } catch (error) {
+      logger.error(`Disconnect cleanup failed: ${error}`);
+    } finally {
+      await unregisterSession(socket);
     }
-    await unregisterSession(socket);
+    if (session) AppBridgePeer.emitBridgeServersUpdate(session.bridgeId);
   });
 
   socket.on("error", (error) => {

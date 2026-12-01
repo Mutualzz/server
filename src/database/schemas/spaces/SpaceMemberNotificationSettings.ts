@@ -1,6 +1,7 @@
 import {
   bigint,
   boolean,
+  index,
   pgTable,
   primaryKey,
   smallint,
@@ -26,5 +27,8 @@ export const spaceMemberNotificationSettingsTable = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.spaceId] })],
+  (table) => [
+    primaryKey({ columns: [table.userId, table.spaceId] }),
+    index("space_member_notification_settings_space_id_idx").on(table.spaceId),
+  ],
 );

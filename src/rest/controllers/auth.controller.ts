@@ -1,11 +1,13 @@
-import { BitField, userFlags } from "@mutualzz/bitfield";
 import { db, userSettingsTable, usersTable } from "@mutualzz/database";
 import type { APIPrivateUser } from "@mutualzz/types";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
+  emitEvent,
   execNormalized,
+  fireAndForget,
   generateSessionId,
   genRandColor,
+  getClientIp,
   postmark,
   redis,
   Snowflake,
@@ -20,10 +22,12 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 import { eq, or } from "drizzle-orm";
 import { type NextFunction, type Request, type Response } from "express";
+import { finishLoginAttempt, startLoginAttempt } from "../util/LoginAttempts";
 import {
   BCRYPT_SALT_ROUNDS,
   createSession,
   generateSessionToken,
+  restoreAccountForLogin,
   revokeAllSessions,
   revokeSession,
 } from "../util";
@@ -105,6 +109,7 @@ export default class AuthController {
           .insert(userSettingsTable)
           .values({
             userId: BigInt(user.id),
+            onboardingStep: "verify",
           })
           .onConflictDoUpdate({
             target: userSettingsTable.userId,
@@ -148,6 +153,7 @@ export default class AuthController {
           id: true,
           hash: true,
           flags: true,
+          deletionScheduledAt: true,
         },
         where: or(...whereConditions),
       });
@@ -165,7 +171,9 @@ export default class AuthController {
           ],
         );
 
-      // Compare with input password using bcrypt
+      const address = getClientIp(req) ?? "unknown";
+      await startLoginAttempt(user.id.toString(), address);
+
       const pass = await bcrypt.compare(password, user.hash);
 
       // If password is invalid, throw an error
@@ -181,19 +189,9 @@ export default class AuthController {
           ],
         );
 
-      const flags = BitField.fromString(userFlags, user.flags.toString());
+      await finishLoginAttempt(user.id.toString(), address);
 
-      if (flags.has("Deleted"))
-        throw new HttpException(
-          HttpStatusCode.Forbidden,
-          "This account has been deleted",
-        );
-
-      if (flags.has("Disabled"))
-        throw new HttpException(
-          HttpStatusCode.Forbidden,
-          "This account has been disabled",
-        );
+      const deletionCancelled = await restoreAccountForLogin(user);
 
       await db.transaction(async (tx) => {
         const existingSettings = await tx.query.userSettingsTable.findFirst({
@@ -218,6 +216,7 @@ export default class AuthController {
       res.status(HttpStatusCode.Success).json({
         token,
         userId: user.id,
+        deletionCancelled,
       });
     } catch (error) {
       next(error);
@@ -227,7 +226,7 @@ export default class AuthController {
   static async logout(req: Request, res: Response, next: NextFunction) {
     try {
       const token = req.headers.authorization?.split(" ")[1];
-      if (token) await revokeSession(token);
+      if (token) await revokeSession(token, false);
 
       res.status(HttpStatusCode.Success).json({ success: true });
     } catch (error) {
@@ -309,15 +308,13 @@ export default class AuthController {
       const { token, password } = validateResetPassword.parse(req.body);
 
       const redisKey = `passwordReset:${token}`;
-      const userId = await redis.get(redisKey);
+      const userId = await redis.getdel(redisKey);
 
       if (!userId)
         throw new HttpException(
           HttpStatusCode.BadRequest,
           "Reset link is invalid or has expired",
         );
-
-      await redis.del(redisKey);
 
       const newHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
 
@@ -335,6 +332,16 @@ export default class AuthController {
         );
 
       await revokeAllSessions(userId);
+
+      fireAndForget(
+        () =>
+          emitEvent({
+            event: "UserForceLogout",
+            user_id: userId,
+            data: {},
+          }),
+        { label: "event:UserForceLogout (auth.resetPassword)" },
+      );
 
       res.status(HttpStatusCode.Success).json({
         success: true,

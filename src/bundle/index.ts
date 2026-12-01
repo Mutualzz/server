@@ -1,62 +1,169 @@
-import * as CDN from "@mutualzz/cdn";
+import { startCacheSync, stopCacheSync } from "@mutualzz/cache";
 import {
     closeDatabase,
-    initDatabaseShutdownHooks,
     startDatabase,
 } from "@mutualzz/database";
-import * as Gateway from "@mutualzz/gateway";
 import { Logger } from "@mutualzz/logger";
-import { MinecraftBridgeServer, AppBridgePeer } from "@mutualzz/minecraft";
-import * as REST from "@mutualzz/rest";
-
-import { RabbitMQ } from "@mutualzz/util";
-import { startGameCatalogSyncSchedule } from "../util/GameCatalogSync.ts";
-import { startPendingProfileAssetSweep } from "../util/profileAssetPending.ts";
-import { BotClient } from "../bot/Client";
+import {
+    ensureEventStream,
+    hostsService,
+    RabbitMQ,
+    SERVICE_NAMES,
+    type ServiceName,
+    settleBackgroundTasks,
+    startServiceCalls,
+    stopServiceCalls,
+    withTimeout,
+} from "@mutualzz/util";
 
 const logger = new Logger({
     tag: "Bundle",
 });
 
-const rest = new REST.Server();
-const gateway = new Gateway.Server();
-const cdn = new CDN.Server();
-const minecraftBridge = new MinecraftBridgeServer();
-const botClient = new BotClient();
+interface RunningService {
+    start: () => Promise<unknown>;
+    stop: () => unknown;
+}
 
-process.on("SIGTERM", async () => {
-    logger.warn("Shutting down due to SIGTERM");
+const SHUTDOWN_TIMEOUT_MS = 9_000;
+const BACKGROUND_TASK_WAIT_MS = 1_500;
+const REALTIME_STOP_WAIT_MS = 2_000;
 
-    AppBridgePeer.stop();
-    await Promise.all([
-        gateway.stop(),
-        rest.stop(),
-        cdn.stop(),
-        minecraftBridge.stop(),
-        botClient.destroy(),
-        RabbitMQ.close(),
-        closeDatabase(),
-    ]);
+const running = new Map<ServiceName, RunningService>();
+let shuttingDown = false;
+
+process.on("unhandledRejection", (reason) => {
+    logger.error("Unhandled rejection", reason);
 });
 
-async function main() {
-    await startDatabase();
-    initDatabaseShutdownHooks();
+const stopService = async (name: ServiceName) => {
+    try {
+        await running.get(name)?.stop();
+    } catch (error) {
+        logger.error(`Failed to stop ${name}`, error);
+    }
+};
+
+async function shutdown(signal: string) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    logger.warn(`Shutting down due to ${signal}`);
+    setTimeout(() => {
+        logger.error("Shutdown took too long, exiting");
+        process.exit(1);
+    }, SHUTDOWN_TIMEOUT_MS);
 
     await Promise.all([
-        RabbitMQ.init(),
-        rest.start(),
-        gateway.start(),
-        cdn.start(),
-        minecraftBridge.start(),
-        botClient.login(),
+        stopService("rest"),
+        stopService("cdn"),
+        stopService("bot"),
     ]);
+    await withTimeout(settleBackgroundTasks(), BACKGROUND_TASK_WAIT_MS).catch(
+        () => {
+            logger.warn("Some background tasks did not finish");
+        },
+    );
+    await withTimeout(stopService("realtime"), REALTIME_STOP_WAIT_MS).catch(
+        () => {
+            logger.warn("Realtime did not stop in time");
+        },
+    );
 
-    await AppBridgePeer.start();
-    startGameCatalogSyncSchedule();
-    startPendingProfileAssetSweep();
+    await Promise.allSettled([RabbitMQ.close(), closeDatabase()]);
+    stopServiceCalls();
+    stopCacheSync();
+    process.exit(0);
+}
+
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
+
+async function loadRest(): Promise<RunningService> {
+    const REST = await import("@mutualzz/rest");
+    await import("../bot/bridge/DiscordRemote");
+    const { startGameCatalogSyncSchedule } = await import(
+        "../util/GameCatalogSync.ts"
+    );
+    const { startPendingProfileAssetSweep } = await import(
+        "../util/profileAssetPending.ts"
+    );
+    const server = new REST.Server();
+
+    return {
+        start: async () => {
+            await server.start();
+            startGameCatalogSyncSchedule();
+            startPendingProfileAssetSweep();
+        },
+        stop: () => server.stop(),
+    };
+}
+
+async function loadRealtime(): Promise<RunningService> {
+    const Gateway = await import("@mutualzz/gateway");
+    const { AppBridgePeer, MinecraftBridgeServer } = await import(
+        "@mutualzz/minecraft"
+    );
+    const gateway = new Gateway.Server();
+    const minecraftBridge = new MinecraftBridgeServer();
+
+    return {
+        start: async () => {
+            await Promise.all([gateway.start(), minecraftBridge.start()]);
+            await AppBridgePeer.start();
+        },
+        stop: async () => {
+            AppBridgePeer.stop();
+            await Promise.all([gateway.stop(), minecraftBridge.stop()]);
+        },
+    };
+}
+
+async function loadCdn(): Promise<RunningService> {
+    const CDN = await import("@mutualzz/cdn");
+    const server = new CDN.Server();
+
+    return { start: () => server.start(), stop: () => server.stop() };
+}
+
+async function loadBot(): Promise<RunningService> {
+    await import("../bot/bridge/DiscordRemote");
+    const { BotClient } = await import("../bot/Client");
+    const client = new BotClient();
+
+    return { start: () => client.login(), stop: () => client.destroy() };
+}
+
+const loaders = {
+    rest: loadRest,
+    realtime: loadRealtime,
+    cdn: loadCdn,
+    bot: loadBot,
+};
+
+async function main() {
+    const names = SERVICE_NAMES.filter(hostsService);
+    logger.info(`Starting ${names.join(", ")}`);
+
+    await startDatabase();
+    await Promise.all([startCacheSync(), startServiceCalls()]);
+
+    const needsEvents = names.some((name) => name !== "cdn");
+    const listensToEvents = hostsService("realtime") || hostsService("bot");
+
+    for (const name of names) running.set(name, await loaders[name]());
+
+    await Promise.all([
+        needsEvents &&
+            RabbitMQ.init().then(async () => {
+                if (listensToEvents) await ensureEventStream();
+            }),
+        ...[...running.values()].map((service) => service.start()),
+    ]);
 }
 
 main().catch((error) => {
     logger.error("Error starting server", error);
+    process.exit(1);
 });

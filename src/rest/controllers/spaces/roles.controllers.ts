@@ -1,4 +1,10 @@
-import { db, rolesTable } from "@mutualzz/database";
+import {
+  db,
+  rolesTable,
+  spaceMemberRolesTable,
+  spaceMembersTable,
+  usersTable,
+} from "@mutualzz/database";
 import { type APIRole, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   emitEvent,
@@ -12,11 +18,13 @@ import {
   Snowflake,
 } from "@mutualzz/util";
 import {
+  ROLE_MEMBERS_PAGE_SIZE,
+  validateRoleMembersQuery,
   validateRoleParams,
   validateRoleUpdate,
   validateSpaceParam,
 } from "@mutualzz/validators";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
   assertEveryoneUpdateRules,
@@ -28,6 +36,7 @@ import {
 } from "@mutualzz/rest/util";
 import { getCache, invalidateCache } from "@mutualzz/cache";
 import { permissionFlags } from "@mutualzz/bitfield";
+import { loadSpaceMembers, nameMatches, VoiceRemote } from "@mutualzz/gateway";
 
 export default class RolesController {
   static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -60,6 +69,90 @@ export default class RolesController {
       );
 
       res.status(HttpStatusCode.Success).json(roles);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getMemberCounts(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const { user } = req;
+      const { spaceId } = validateSpaceParam.parse(req.params);
+
+      await requireSpacePermissions({
+        spaceId,
+        userId: user.id,
+        needed: ["ManageRoles"],
+      });
+
+      const rows = await db
+        .select({ roleId: spaceMemberRolesTable.roleId, members: count() })
+        .from(spaceMemberRolesTable)
+        .where(eq(spaceMemberRolesTable.spaceId, BigInt(spaceId)))
+        .groupBy(spaceMemberRolesTable.roleId);
+
+      res
+        .status(HttpStatusCode.Success)
+        .json(
+          Object.fromEntries(
+            rows.map((row) => [String(row.roleId), row.members]),
+          ),
+        );
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getMembers(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { user } = req;
+      const { spaceId, roleId } = validateRoleParams.parse(req.params);
+      const { q, offset } = validateRoleMembersQuery.parse(req.query);
+
+      await requireSpacePermissions({
+        spaceId,
+        userId: user.id,
+        needed: ["ManageRoles"],
+      });
+
+      const rows = await db
+        .select({ userId: spaceMemberRolesTable.userId })
+        .from(spaceMemberRolesTable)
+        .innerJoin(
+          spaceMembersTable,
+          and(
+            eq(spaceMembersTable.spaceId, spaceMemberRolesTable.spaceId),
+            eq(spaceMembersTable.userId, spaceMemberRolesTable.userId),
+          ),
+        )
+        .innerJoin(usersTable, eq(usersTable.id, spaceMemberRolesTable.userId))
+        .where(
+          and(
+            eq(spaceMemberRolesTable.spaceId, BigInt(spaceId)),
+            eq(spaceMemberRolesTable.roleId, BigInt(roleId)),
+            q ? nameMatches(q) : undefined,
+          ),
+        )
+        .orderBy(
+          sql`lower(coalesce(${spaceMembersTable.nickname}, ${usersTable.globalName}, ${usersTable.username}))`,
+          spaceMemberRolesTable.userId,
+        )
+        .limit(ROLE_MEMBERS_PAGE_SIZE + 1)
+        .offset(offset);
+
+      const pageUserIds = rows
+        .slice(0, ROLE_MEMBERS_PAGE_SIZE)
+        .map((row) => String(row.userId));
+      const loaded = await loadSpaceMembers(spaceId, pageUserIds);
+
+      res.status(HttpStatusCode.Success).json({
+        members: pageUserIds.flatMap((memberId) => loaded.get(memberId) ?? []),
+        hasMore: rows.length > ROLE_MEMBERS_PAGE_SIZE,
+      });
     } catch (err) {
       next(err);
     }
@@ -271,6 +364,10 @@ export default class RolesController {
 
       fireAndForgetAll([
         {
+          label: "voice:recheck",
+          run: () => VoiceRemote.scheduleVoiceRecheck(space.id),
+        },
+        {
           label: "event:RoleDelete",
           run: () =>
             emitEvent({
@@ -383,6 +480,14 @@ export default class RolesController {
         );
       }
 
+      if (deny != null)
+        assertNoPermissionEscalation(
+          actorIsOwner,
+          actorIsAdmin,
+          actorBits,
+          BigInt(role.deny ?? 0n) ^ BigInt(deny),
+        );
+
       const updatedRole = await db
         .update(rolesTable)
         .set({
@@ -412,6 +517,10 @@ export default class RolesController {
       res.status(HttpStatusCode.Success).json(updatedRole);
 
       fireAndForgetAll([
+        {
+          label: "voice:recheck",
+          run: () => VoiceRemote.scheduleVoiceRecheck(space.id),
+        },
         {
           label: "event:RoleUpdate",
           run: () =>

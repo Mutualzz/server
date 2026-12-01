@@ -1,26 +1,63 @@
+import type { PermissionFlag } from "@mutualzz/bitfield";
 import {
   channelRecipientsTable,
   channelsTable,
   db,
   spaceMembersTable,
-  spacesTable,
 } from "@mutualzz/database";
-import { ChannelType, GatewayCloseCodes } from "@mutualzz/types";
 import {
+  ChannelType,
+  GatewayCloseCodes,
+  RelationshipType,
+} from "@mutualzz/types";
+import {
+  ensureEventStream,
   type EventOpts,
-  listenEvent,
-  type ListenEventOpts,
-  RabbitMQ,
+  requireSpacePermissions,
+  subscribeEvent,
 } from "@mutualzz/util";
-import type { Channel } from "amqplib";
 import { and, eq } from "drizzle-orm";
 import { logger } from "./Logger";
 import { Send, SessionRuntime, type WebSocket } from "./util";
+import {
+  canSocketViewChannel,
+  clearChannelVisibility,
+} from "./util/ChannelVisibility";
+import { restrictChannelEvent, syncChannelsAfter } from "./util/HiddenChannels";
 import {
   recheckMemberList,
   refreshMemberListWindows,
   unsubscribeMemberListsFor,
 } from "./opcodes/LazyRequest";
+
+async function dropSession(socket: WebSocket) {
+  const live = SessionRuntime.getLiveSocket(socket.sessionId);
+  await SessionRuntime.destroy(socket.sessionId, { leaveVoice: false });
+  if (!live) return;
+
+  await Send(live, { op: "InvalidSession", d: false }).catch(() => null);
+  live.close(GatewayCloseCodes.InvalidSession, "Event stream lost");
+}
+
+export function dropAllSessions() {
+  for (const socket of SessionRuntime.owners())
+    dropSession(socket).catch((error: unknown) => {
+      logger.error(
+        `Failed to drop session ${socket.sessionId} after losing the event stream:`,
+        error,
+      );
+    });
+}
+
+function listen(
+  socket: WebSocket,
+  id: string,
+  handler: (opts: EventOpts) => unknown,
+) {
+  if (!SessionRuntime.owns(socket)) return;
+  socket.events[id]?.();
+  socket.events[id] = subscribeEvent(id, handler);
+}
 
 export async function setupListener(this: WebSocket) {
   if (!this.userId) {
@@ -33,95 +70,42 @@ export async function setupListener(this: WebSocket) {
   try {
     // ensure containers exist
     this.events = this.events ?? {};
-    this.listenOptions = this.listenOptions ?? {};
 
     const userId = BigInt(this.userId);
 
-    const data = await db
-      .select()
-      .from(spacesTable)
-      .innerJoin(
-        spaceMembersTable,
-        eq(spaceMembersTable.spaceId, spacesTable.id),
+    const rows = await db
+      .select({
+        spaceId: spaceMembersTable.spaceId,
+        channelId: channelsTable.id,
+      })
+      .from(spaceMembersTable)
+      .leftJoin(
+        channelsTable,
+        eq(channelsTable.spaceId, spaceMembersTable.spaceId),
       )
-      .leftJoin(channelsTable, eq(channelsTable.spaceId, spacesTable.id))
       .where(eq(spaceMembersTable.userId, userId));
-
-    const spacesMap = new Map<string, any>();
-
-    for (const row of data) {
-      const space = row.spaces;
-      const channel = row.channels || null;
-      const key = String(space.id);
-
-      let existing = spacesMap.get(key);
-      if (!existing) {
-        existing = { ...space, channels: [] };
-        spacesMap.set(key, existing);
-      }
-
-      if (channel) {
-        const cid = String(channel.id);
-        if (!existing.channels.some((c: any) => String(c.id) === cid)) {
-          existing.channels.push(channel);
-        }
-      }
-    }
-
-    const spaces = Array.from(spacesMap.values());
-
-    const opts: {
-      acknowledge: boolean;
-      channel?: Channel & { queues?: unknown; ch?: number };
-    } = {
-      acknowledge: true,
-    };
-
-    this.listenOptions = opts;
 
     const consumer = consume.bind(this);
 
     logger.debug(`[RabbitMQ] setupListener: open for ${this.userId}`);
 
-    if (RabbitMQ.connection) {
-      logger.debug(
-        `[RabbitMQ] setupListener: opts.channel =`,
-        typeof opts.channel,
-        "with channel id",
-        opts.channel?.ch,
+    try {
+      await ensureEventStream();
+    } catch (error) {
+      logger.error(
+        `[RabbitMQ] setupListener: failed to open the event stream: ${error}`,
       );
-      try {
-        opts.channel = await RabbitMQ.connection.createChannel();
-        RabbitMQ.attachChannelHandlers(opts.channel, `gateway:${this.userId}`);
-        opts.channel.queues = {};
-        logger.debug(
-          "[RabbitMQ] channel created:",
-          typeof opts.channel,
-          "with channel id",
-          opts.channel?.ch,
-        );
-      } catch (error) {
-        logger.error(
-          `[RabbitMQ] setupListener: failed to create channel: ${error}`,
-        );
-      }
+      await dropSession(this);
+      return;
     }
 
-    const uid = this.userId.toString();
-    this.events[uid] = await listenEvent(uid, consumer, this.listenOptions);
+    listen(this, this.userId.toString(), consumer);
 
-    for (const space of spaces) {
-      const sid = space.id.toString();
-      this.events[sid] = await listenEvent(sid, consumer, this.listenOptions);
-
-      for (const channel of space.channels) {
-        const chid = channel.id.toString();
-        this.events[chid] = await listenEvent(
-          chid,
-          consumer,
-          this.listenOptions,
-        );
-      }
+    for (const row of rows) {
+      const spaceId = row.spaceId.toString();
+      if (!this.events[spaceId]) listen(this, spaceId, consumer);
+      if (row.channelId)
+        listenToSpaceChannel(this, spaceId, row.channelId.toString());
     }
 
     const dmRows = await db.query.channelRecipientsTable.findMany({
@@ -134,16 +118,118 @@ export async function setupListener(this: WebSocket) {
 
     for (const row of dmRows) {
       const chid = row.channelId.toString();
-      if (!this.events[chid]) {
-        this.events[chid] = await listenEvent(
-          chid,
-          consumer,
-          this.listenOptions,
-        );
-      }
+      if (!this.events[chid]) listen(this, chid, consumer);
     }
   } catch (err) {
     logger.error(`[RabbitMQ] setupListener: `, err);
+  }
+}
+
+function isChannelMetadataEvent(opts: EventOpts) {
+  if (opts.event === "ChannelDelete") return true;
+  return opts.event === "ChannelUpdate" && !opts.data?.lastMessage;
+}
+
+function listenToSpaceChannel(
+  socket: WebSocket,
+  spaceId: string,
+  channelId: string,
+) {
+  socket.spaceChannels ??= new Map();
+  const channelIds = socket.spaceChannels.get(spaceId) ?? new Set<string>();
+  channelIds.add(channelId);
+  socket.spaceChannels.set(spaceId, channelIds);
+
+  listen(socket, channelId, async (opts) => {
+    const isSubscribed = () =>
+      !!socket.spaceChannels?.get(spaceId)?.has(channelId);
+    const isAllowed =
+      isSubscribed() &&
+      (isChannelMetadataEvent(opts) ||
+        (await canSocketViewChannel(socket, spaceId, channelId))) &&
+      isSubscribed();
+
+    if (isAllowed) await consume.call(socket, opts);
+  });
+}
+
+function cancelSpaceChannelListeners(socket: WebSocket, spaceId: string) {
+  for (const channelId of socket.spaceChannels?.get(spaceId) ?? []) {
+    const cancelListener = socket.events[channelId];
+    delete socket.events[channelId];
+    cancelListener?.();
+  }
+
+  socket.spaceChannels?.delete(spaceId);
+}
+
+const voiceQueues = new WeakMap<WebSocket, Promise<unknown>>();
+
+async function restrictVoiceEvent(
+  socket: WebSocket,
+  event: EventOpts["event"],
+  data: any,
+) {
+  if (!data?.channelId || String(data.userId ?? "") === socket.userId)
+    return data;
+
+  const visible = await canSocketViewChannel(
+    socket,
+    String(data.spaceId),
+    String(data.channelId),
+  );
+  if (visible) return data;
+  if (event === "VoiceStateSync") return null;
+
+  return { userId: data.userId, spaceId: data.spaceId, channelId: null };
+}
+
+function queueVoiceEvent(
+  socket: WebSocket,
+  event: EventOpts["event"],
+  data: any,
+) {
+  const previous = voiceQueues.get(socket) ?? Promise.resolve();
+  const restricted = previous.then(() =>
+    restrictVoiceEvent(socket, event, data),
+  );
+  voiceQueues.set(
+    socket,
+    restricted.catch(() => null),
+  );
+  return restricted;
+}
+
+const INVITE_PERMISSIONS: PermissionFlag[] = ["ManageSpace", "ManageChannels"];
+
+const RESTRICTED_EVENTS: Partial<Record<EventOpts["event"], PermissionFlag[]>> =
+  {
+    SpaceBanAdd: ["BanMembers"],
+    SpaceBanRemove: ["BanMembers"],
+    InviteCreate: INVITE_PERMISSIONS,
+    InviteUpdate: INVITE_PERMISSIONS,
+  };
+
+async function canReceiveEvent(
+  socket: WebSocket,
+  event: EventOpts["event"],
+  data: any,
+) {
+  const needed = RESTRICTED_EVENTS[event];
+  if (!needed || !data?.spaceId) return true;
+  if (!socket.userId) return false;
+  if (String(data.inviterId ?? "") === socket.userId) return true;
+
+  try {
+    await requireSpacePermissions({
+      spaceId: String(data.spaceId),
+      userId: socket.userId,
+      needed,
+      mode: "Any",
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -152,18 +238,19 @@ export async function consume(this: WebSocket, opts: EventOpts) {
   const id = String(data?.id);
 
   const consumer = consume.bind(this);
-  const listenOpts = opts as ListenEventOpts;
 
   switch (event) {
     case "UserForceLogout": {
       const target = SessionRuntime.getLiveSocket(this.sessionId) ?? this;
+      const sessionIds = data?.sessionIds as string[] | undefined;
+      if (sessionIds && !sessionIds.includes(target.restSessionId ?? ""))
+        return;
       if (
         target.readyState === target.OPEN ||
         target.readyState === target.CONNECTING
       ) {
-        target.close(GatewayCloseCodes.ForceLogout, "Forced logout by staff");
+        target.close(GatewayCloseCodes.ForceLogout, "Session ended");
       }
-      opts?.acknowledge?.();
       return;
     }
     case "SpaceMemberRemove": {
@@ -188,15 +275,18 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       this.events[id]?.();
       delete this.events[id];
       unsubscribeMemberListsFor(this, id);
+      if (event === "SpaceDelete") cancelSpaceChannelListeners(this, id);
       break;
     }
     case "ChannelCreate":
     case "SpaceCreate": {
-      this.events[id] = await listenEvent(id, consumer, listenOpts);
-      for (const ch of data.channels ?? []) {
-        const chid = String(ch.id);
-        this.events[chid] = await listenEvent(chid, consumer, listenOpts);
-      }
+      if (event === "ChannelCreate" && data.spaceId)
+        listenToSpaceChannel(this, String(data.spaceId), id);
+      else listen(this, id, consumer);
+
+      if (event === "SpaceCreate")
+        for (const channel of data.channels ?? [])
+          listenToSpaceChannel(this, id, String(channel.id));
       // When a new DM is created mid-session, add recipient(s) to presenceSubs
       // so PresenceBucket.socketsSeeingUser includes this socket going forward.
       if (
@@ -217,7 +307,10 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       this.presenceSubs = this.presenceSubs ?? new Set();
       const otherId = data?.otherUserId ?? data?.user?.id;
       if (otherId && String(otherId) !== this.userId) {
-        this.presenceSubs.add(String(otherId));
+        if (data?.type === RelationshipType.Friend)
+          this.presenceSubs.add(String(otherId));
+        else if (data?.type === RelationshipType.Blocked)
+          this.presenceSubs.delete(String(otherId));
       }
       break;
     }
@@ -227,14 +320,8 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       break;
     }
     case "ChannelUpdate": {
+      if (!data?.lastMessage) clearChannelVisibility(this);
       refreshMemberListWindows(this, data);
-      const cancelListener = this.events[id];
-      if (cancelListener) {
-        await cancelListener();
-        delete this.events[id];
-      }
-
-      this.events[id] = await listenEvent(id, consumer, listenOpts);
       break;
     }
     case "ChannelDeleteBulk": {
@@ -248,36 +335,34 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       break;
     }
     case "ChannelUpdateBulk": {
+      clearChannelVisibility(this);
       for (const channel of data) {
         refreshMemberListWindows(this, channel);
-        const cid = String(channel.id);
-        const cancelListener = this.events[cid];
-        if (!cancelListener) continue;
-
-        await cancelListener();
-        delete this.events[cid];
-
-        this.events[cid] = await listenEvent(cid, consumer, listenOpts);
       }
 
       break;
     }
     case "RoleUpdate":
     case "RoleDelete": {
+      clearChannelVisibility(this);
       const spaceId = String(data?.spaceId ?? data?.space_id);
       recheckMemberList(this, spaceId);
       break;
     }
     case "SpaceMemberRoleAdd":
     case "SpaceMemberRoleRemove": {
-      if (String(data?.userId) === this.userId)
+      if (String(data?.userId) === this.userId) {
+        clearChannelVisibility(this);
         recheckMemberList(this, String(data?.spaceId ?? data?.space_id));
+      }
       break;
     }
     case "SpaceMemberRoleAddBulk": {
       const userIds = ((data?.userIds ?? []) as unknown[]).map(String);
-      if (this.userId && userIds.includes(this.userId))
+      if (this.userId && userIds.includes(this.userId)) {
+        clearChannelVisibility(this);
         recheckMemberList(this, String(data?.spaceId ?? data?.space_id));
+      }
       break;
     }
     default:
@@ -293,15 +378,32 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       return;
     }
 
-    await Send(this, {
-      op: "Dispatch",
-      t: event,
-      d: data,
-      s: SessionRuntime.nextSequence(this.sessionId, this),
-    });
+    if (
+      event === "BridgeChat" &&
+      data?.source === "app" &&
+      String(data.userId ?? "") === this.userId
+    )
+      return;
+
+    if (!(await canReceiveEvent(this, event, data))) return;
+
+    const isSpaceVoiceEvent =
+      (event === "VoiceStateUpdate" || event === "VoiceStateSync") &&
+      !!data?.spaceId;
+    const outgoing = isSpaceVoiceEvent
+      ? await queueVoiceEvent(this, event, data)
+      : await restrictChannelEvent(this, event, data);
+    const isDropped = data != null && outgoing == null;
+
+    if (!isDropped)
+      await Send(this, {
+        op: "Dispatch",
+        t: event,
+        d: outgoing,
+        s: SessionRuntime.nextSequence(this.sessionId, this),
+      });
+    syncChannelsAfter(this, event, data);
   } catch (err) {
     logger.error("[RabbitMQ] Common error:", err);
-  } finally {
-    opts?.acknowledge?.();
   }
 }

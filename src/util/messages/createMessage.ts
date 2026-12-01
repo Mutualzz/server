@@ -7,6 +7,7 @@ import {
   spaceMembersTable,
   spaceMemberRolesTable,
   messageMentionsTable,
+  toPublicUser,
 } from "@mutualzz/database";
 import {
   type APIAttachment,
@@ -43,7 +44,7 @@ import {
   setChannelLastMessageId,
   Snowflake,
   validateMessageStickers,
-  resolveChannelNotificationForUser,
+  resolveChannelNotificationsForUsers,
 } from "@mutualzz/util";
 import { type validateMessageBodyPut } from "@mutualzz/validators";
 import { and, eq, ne, sql } from "drizzle-orm";
@@ -58,7 +59,10 @@ import {
 import { PresenceService } from "@mutualzz/gateway/presence/Presence.service";
 import { unavailableLike } from "@mutualzz/gateway/util/Calculations";
 import { type z } from "zod";
+import { isUnpublishedPost } from "../postVisibility.ts";
 import { uploadMessageAttachments } from "./attachments.ts";
+import { bigintArray } from "../bigintArray.ts";
+import { filterMessageRecipients } from "./messageRecipients.ts";
 
 type MessageBody = z.infer<typeof validateMessageBodyPut>;
 
@@ -165,7 +169,8 @@ export async function createMessage(input: CreateMessageInput) {
     });
 
   if (nonce) {
-    let existingMessage = await getCache("message", nonce);
+    const nonceCacheKey = `nonce:${user.id}:${channel.id}:${nonce}`;
+    let existingMessage = await getCache("message", nonceCacheKey);
     if (existingMessage) return { message: existingMessage, created: false };
 
     existingMessage = await execNormalized<APIMessage>(
@@ -199,7 +204,7 @@ export async function createMessage(input: CreateMessageInput) {
         user.id,
         false,
       );
-      await setCache("message", nonce, hydrated);
+      await setCache("message", nonceCacheKey, hydrated);
       return { message: hydrated, created: false };
     }
   }
@@ -338,7 +343,7 @@ export async function createMessage(input: CreateMessageInput) {
       }),
     );
 
-    if (sharedPost) {
+    if (sharedPost && !isUnpublishedPost(sharedPost)) {
       const [hydratedSharedPost] = await attachHashtagsToPosts([sharedPost]);
 
       postEmbeds.push({
@@ -358,6 +363,17 @@ export async function createMessage(input: CreateMessageInput) {
 
   const embeds = [...contentEmbeds, ...gifEmbeds, ...postEmbeds];
 
+  let repliedTo: APIMessage | null = null;
+  if (repliedToId)
+    repliedTo = await execNormalized<APIMessage>(
+      db.query.messagesTable.findFirst({
+        where: and(
+          eq(messagesTable.id, BigInt(repliedToId)),
+          eq(messagesTable.channelId, BigInt(channelId)),
+        ),
+      }),
+    );
+
   const newMessage = await execNormalized<APIMessage>(
     db
       .insert(messagesTable)
@@ -371,9 +387,9 @@ export async function createMessage(input: CreateMessageInput) {
         embeds,
         codedLinks: hydratedCodedLinks,
         attachments,
-        repliedToId: repliedToId ? BigInt(repliedToId) : undefined,
+        repliedToId: repliedTo ? BigInt(repliedTo.id) : undefined,
         expressionIds: validatedStickerIds,
-        type: repliedToId ? MessageType.Reply : MessageType.Default,
+        type: repliedTo ? MessageType.Reply : MessageType.Default,
       })
       .returning()
       .then((r) => r[0]),
@@ -425,17 +441,6 @@ export async function createMessage(input: CreateMessageInput) {
     ).values(),
   ];
 
-  let repliedTo: APIMessage | null = null;
-  if (repliedToId)
-    repliedTo = await execNormalized<APIMessage>(
-      db.query.messagesTable.findFirst({
-        where: and(
-          eq(messagesTable.id, BigInt(repliedToId)),
-          eq(messagesTable.channelId, BigInt(channelId)),
-        ),
-      }),
-    );
-
   if (mentionReply && repliedTo && repliedTo.authorId !== user.id) {
     const replyAuthorMention = {
       type: "user" as MentionType,
@@ -454,7 +459,7 @@ export async function createMessage(input: CreateMessageInput) {
     ...newMessage,
     mentions: uniqueMentions,
     channel: channel,
-    author: user,
+    author: toPublicUser(user),
     space: channel.spaceId ? await getSpace(channel.spaceId) : null,
     expressions: await resolveExpressions(
       newMessage.content ?? "",
@@ -538,26 +543,11 @@ export async function createMessage(input: CreateMessageInput) {
               .from(spaceMembersTable)
               .where(eq(spaceMembersTable.spaceId, BigInt(channel.spaceId)));
 
-            const viewableMemberIds = (
-              await Promise.all(
-                allMembers.map(async (m) => {
-                  const id = m.userId.toString();
-                  if (id === user.id) return null;
-                  try {
-                    await requireChannelPermissions({
-                      channelId: channel.id,
-                      userId: id,
-                      needed: ["ViewChannel"],
-                    });
-                    return id;
-                  } catch {
-                    return null;
-                  }
-                }),
-              )
-            ).filter((id): id is string => id != null);
-
-            membersToNotify.push(...viewableMemberIds);
+            membersToNotify.push(
+              ...allMembers
+                .map((member) => member.userId.toString())
+                .filter((memberId) => memberId !== user.id),
+            );
           }
 
           if (hereMentions.length > 0 && channel.spaceId) {
@@ -572,14 +562,11 @@ export async function createMessage(input: CreateMessageInput) {
               .map((m) => m.userId.toString())
               .filter((id) => id !== user.id);
 
-            const presences = await Promise.all(
-              memberIds.map((id) => PresenceService.get(id)),
-            );
+            const presences = await PresenceService.getMany(memberIds);
 
-            const onlineMemberIds = memberIds.filter((_, idx) => {
-              const p = presences[idx];
-              return !unavailableLike(p ?? null);
-            });
+            const onlineMemberIds = memberIds.filter(
+              (memberId) => !unavailableLike(presences.get(memberId) ?? null),
+            );
 
             membersToNotify.push(...onlineMemberIds);
           }
@@ -587,47 +574,59 @@ export async function createMessage(input: CreateMessageInput) {
           const uniqueMembers = Array.from(new Set(membersToNotify));
           const directMentionIds = new Set(userMentionIds);
           let roleMemberIds: string[] = [];
-          if (roleMentionIds.length > 0) {
+          if (roleMentionIds.length > 0 && channel.spaceId) {
             const roleMembers = await db
               .select({ userId: spaceMemberRolesTable.userId })
               .from(spaceMemberRolesTable)
               .where(
-                sql`${spaceMemberRolesTable.roleId} = ANY(ARRAY[${sql.raw(roleMentionIds.map((id) => `'${BigInt(id)}'`).join(","))}]::bigint[])`,
+                and(
+                  eq(spaceMemberRolesTable.spaceId, BigInt(channel.spaceId)),
+                  sql`${spaceMemberRolesTable.roleId} = ANY(${bigintArray(roleMentionIds)})`,
+                ),
               );
             roleMemberIds = roleMembers
               .map((row) => row.userId.toString())
               .filter((id) => id !== user.id);
           }
-          const allCandidates = Array.from(
+          const candidateIds = Array.from(
             new Set([...uniqueMembers, ...roleMemberIds]),
           );
-          const filteredMembers: string[] = [];
+          const roleMemberIdSet = new Set(roleMemberIds);
+          const notificationsByUser = await resolveChannelNotificationsForUsers(
+            candidateIds,
+            channel.id,
+            channel.spaceId,
+          );
+          const notifiedIds: string[] = [];
 
-          for (const memberId of allCandidates) {
+          for (const memberId of candidateIds) {
             const ctx = {
               isDirectMention: directMentionIds.has(memberId),
               isRoleMention:
-                roleMemberIds.includes(memberId) &&
+                roleMemberIdSet.has(memberId) &&
                 !directMentionIds.has(memberId),
               isEveryoneMention: everyoneMentions.length > 0,
               isHereMention: hereMentions.length > 0,
               isRegularMessage: false,
             };
-            const resolved = await resolveChannelNotificationForUser(
-              memberId,
-              channel.id,
-              channel.spaceId,
-            );
+            const resolved = notificationsByUser.get(memberId);
             if (
+              resolved &&
               shouldIncrementMentionCount(
                 resolved.level,
                 ctx,
                 resolved.suppress,
               )
             ) {
-              filteredMembers.push(memberId);
+              notifiedIds.push(memberId);
             }
           }
+
+          const filteredMembers = await filterMessageRecipients(
+            channel,
+            user.id,
+            notifiedIds,
+          );
 
           if (filteredMembers.length > 0) {
             await incrementMentionCounts(

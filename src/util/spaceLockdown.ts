@@ -93,6 +93,7 @@ export async function applySpaceLockdown(
     id: BigInt(Snowflake.generate()),
     actorId: BigInt(actorId),
     targetId: space.ownerId,
+    spaceId: space.id,
     action: "space.lockdown" satisfies StaffActionType,
     reason,
   });
@@ -178,6 +179,7 @@ export async function liftSpaceLockdown(
     id: BigInt(Snowflake.generate()),
     actorId: BigInt(actorId),
     targetId: BigInt(space.ownerId),
+    spaceId: BigInt(space.id),
     action: "space.lockdown_lift" satisfies StaffActionType,
     reason,
   });

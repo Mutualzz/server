@@ -1,4 +1,8 @@
-import { listenEvent, type EventOpts } from "@mutualzz/util";
+import {
+  ensureEventStream,
+  subscribeEvent,
+  type EventOpts,
+} from "@mutualzz/util";
 import {
   GatewayOpcodes,
   RelationshipType,
@@ -9,17 +13,14 @@ import {
   db,
   relationshipsTable,
   spaceMembersTable,
+  toPublicUser,
 } from "@mutualzz/database";
 import { and, eq, sql } from "drizzle-orm";
 import { gatewaySubscribeUserPayload } from "@mutualzz/validators";
 import type { WebSocket } from "../util/WebSocket";
 import { Send, SessionRuntime } from "../util";
 
-const PUBLIC_USER_EVENTS = new Set([
-  "PresenceUpdate",
-  "UserUpdate",
-  "CustomStatusScheduleUpdate",
-]);
+const PUBLIC_USER_EVENTS = new Set(["PresenceUpdate", "UserUpdate"]);
 
 async function canSubscribeToUser(viewerId: string, targetId: string) {
   if (viewerId === targetId) return true;
@@ -72,17 +73,14 @@ async function canSubscribeToUser(viewerId: string, targetId: string) {
 
 function consumePublicUserEvents(this: WebSocket, opts: EventOpts) {
   const { event, data } = opts;
-  if (!PUBLIC_USER_EVENTS.has(String(event))) {
-    opts?.acknowledge?.();
-    return;
-  }
+  if (!PUBLIC_USER_EVENTS.has(String(event))) return;
 
   void Send(this, {
     op: "Dispatch",
     s: SessionRuntime.nextSequence(this.sessionId, this),
     t: event,
-    d: data,
-  }).finally(() => opts?.acknowledge?.());
+    d: event === "UserUpdate" ? toPublicUser({ ...data }) : data,
+  }).catch(() => null);
 }
 
 export async function onSubscribeUser(this: WebSocket, { d }: GatewayPayload) {
@@ -97,14 +95,17 @@ export async function onSubscribeUser(this: WebSocket, { d }: GatewayPayload) {
 
   if (this.events[userId]) return;
   if (this.userSubscriptions[userId]) return;
-  if (!this.listenOptions.channel) return;
 
   if (!(await canSubscribeToUser(this.userId, userId))) return;
 
-  this.userSubscriptions[userId] = await listenEvent(
+  await ensureEventStream();
+
+  if (!SessionRuntime.has(this.sessionId)) return;
+  if (this.userSubscriptions[userId]) return;
+
+  this.userSubscriptions[userId] = subscribeEvent(
     userId,
     consumePublicUserEvents.bind(this),
-    this.listenOptions,
   );
 }
 

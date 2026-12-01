@@ -6,6 +6,7 @@ export interface MinecraftSession {
   socket: WebSocket;
   sessionId: string;
   bridgeId: string;
+  spaceId: string;
   serverId: string;
   tokenId: string;
   lastHeartbeatAt: number;

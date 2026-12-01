@@ -4,8 +4,9 @@ import {
   invalidateCache,
   setCache,
 } from "@mutualzz/cache";
-import { db, messagesTable } from "@mutualzz/database";
+import { db, messagesTable, toPublicUser } from "@mutualzz/database";
 import {
+  type APIChannel,
   type APIMessage,
   ChannelType,
   HttpException,
@@ -19,16 +20,17 @@ import {
   emitEvent,
   execNormalized,
   execNormalizedMany,
-  filterByBlockedAuthors,
   filterVisibleChannelsForUser,
   fireAndForgetAll,
-  getBlockedUserIds,
   getChannel,
   getChannels,
+  getIdsBlockedByUser,
   getMember,
   getMemberRoles,
   getSpaceHydrated,
   getUser,
+  hasBlockedAuthor,
+  hideBlockedReplies,
   isChannelRecipient,
   publicUserColumns,
   requireChannelPermissions,
@@ -52,23 +54,38 @@ import {
   validateMessageParamsPut,
   validateSpaceGetOneParams,
 } from "@mutualzz/validators";
-import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
   BitField,
+  permissionFlags,
   readStateFlags,
   type PermissionFlags,
 } from "@mutualzz/bitfield";
 import { createMessage } from "@mutualzz/util/messages/createMessage";
+import { findMessagePage } from "@mutualzz/util/messages/messagePage";
 import { readAttachmentSpoilers } from "@mutualzz/util/messages/attachments";
 import {
   buildMessageSearchWhere,
   combineMessageSearchWhere,
+  findNewestMatchesPerChannel,
+  searchesByContentType,
 } from "../../util/messageSearch";
 import { readStatesTable } from "@mutualzz/database/schemas/ReadState";
 import { z } from "zod";
 
+const SPACE_SEARCH_LIMIT = 50;
 const messageSearchQuerySchema = z.string().trim().min(1).max(200);
+
+async function assertDmRecipient(channel: APIChannel, userId: string) {
+  if (channel.spaceId) return;
+
+  if (!(await isChannelRecipient(channel.id, userId)))
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "You are not part of this channel",
+    );
+}
 
 export default class MessagesController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -123,11 +140,11 @@ export default class MessagesController {
         });
 
       let message = await getCache("message", messageId);
-      if (!message)
+      if (!message || String(message.channelId) !== String(channel.id))
         message = await execNormalized<APIMessage>(
           db.query.messagesTable.findFirst({
             with: {
-              author: true,
+              author: { columns: publicUserColumns },
               channel: true,
             },
             where: and(
@@ -148,7 +165,21 @@ export default class MessagesController {
 
       const { content } = validateMessageBodyPatch.parse(req.body);
 
-      if (!content || content.length === 0) {
+      const previousContent = message.content ?? "";
+      const preservedEmbeds = (message.embeds ?? []).filter(
+        (embed) =>
+          embed.type === "post" ||
+          (embed.type === "gifv" &&
+            !!embed.url?.includes("/attachments/") &&
+            !previousContent.includes(embed.url)),
+      );
+      const hasOtherContent =
+        preservedEmbeds.length > 0 ||
+        (message.attachments?.length ?? 0) > 0 ||
+        (message.expressionIds?.length ?? 0) > 0 ||
+        (message.codedLinks?.length ?? 0) > 0;
+
+      if (!content && !hasOtherContent) {
         await db
           .delete(messagesTable)
           .where(eq(messagesTable.id, BigInt(message.id)));
@@ -171,7 +202,7 @@ export default class MessagesController {
           },
           {
             label: "cache:delete:message",
-            run: () => deleteCache("messages", messageId),
+            run: () => deleteCache("message", messageId),
           },
           {
             label: "cache:invalidate:messages",
@@ -211,10 +242,13 @@ export default class MessagesController {
         db
           .update(messagesTable)
           .set({
-            content: sanitizedContent,
-            embeds: effectiveCanEmbed
-              ? await buildEmbeds(sanitizedContent || "")
-              : [],
+            content: sanitizedContent || null,
+            embeds: [
+              ...(effectiveCanEmbed
+                ? await buildEmbeds(sanitizedContent || "")
+                : []),
+              ...preservedEmbeds,
+            ],
             edited: true,
           })
           .where(eq(messagesTable.id, BigInt(message.id)))
@@ -309,9 +343,8 @@ export default class MessagesController {
           needed: ["ViewChannel", "ReadMessageHistory"],
         });
 
-      const { around, before, after, limit } = messagesGetQuery.parse(
-        req.query,
-      );
+      const { around, before, after, includeBlocked, limit } =
+        messagesGetQuery.parse(req.query);
 
       const nowSnowflake = BigInt(Snowflake.generate());
 
@@ -332,124 +365,46 @@ export default class MessagesController {
       if (before) cacheKey += `-before-${before}`;
       if (after) cacheKey += `-after-${after}`;
       cacheKey += `-limit-${limit}`;
-      let messages = await getCache("messages", cacheKey);
+      const pageQuery = { around, before, after, limit };
+      const blockedIds = includeBlocked
+        ? new Set<string>()
+        : await getIdsBlockedByUser(user.id);
+      const cachedMessages = await getCache("messages", cacheKey);
 
-      if (messages) {
-        const blockedIds = await getBlockedUserIds(user.id);
-        const filtered = filterByBlockedAuthors(messages, blockedIds);
+      if (cachedMessages && !hasBlockedAuthor(cachedMessages, blockedIds)) {
         return res
           .status(HttpStatusCode.Success)
-          .json(await attachReactionsToMessages(filtered, user.id));
+          .json(
+            await attachReactionsToMessages(
+              hideBlockedReplies(cachedMessages, blockedIds),
+              user.id,
+            ),
+          );
       }
 
-      if (around) {
-        const halfLimit = Math.floor(limit / 2);
-        const afterLimit = limit - halfLimit;
-
-        const right = await execNormalizedMany<APIMessage>(
-          db.query.messagesTable.findMany({
-            with: {
-              author: {
-                columns: publicUserColumns,
-              },
-              repliedTo: true,
-            },
-            where: and(
-              eq(messagesTable.channelId, BigInt(channelId)),
-              lt(messagesTable.id, BigInt(around)),
-            ),
-            orderBy: desc(messagesTable.id),
-            limit: halfLimit,
-          }),
+      if (!cachedMessages) {
+        const messages = await hydrateMessagesForResponse(
+          await findMessagePage(channel.id, pageQuery),
+          user.id,
         );
 
-        const left = await execNormalizedMany<APIMessage>(
-          db.query.messagesTable.findMany({
-            with: {
-              author: {
-                columns: publicUserColumns,
-              },
-              repliedTo: true,
-            },
-            where: and(
-              eq(messagesTable.channelId, BigInt(channelId)),
-              gte(messagesTable.id, BigInt(around)),
-            ),
-            orderBy: asc(messagesTable.id),
-            limit: afterLimit,
-          }),
-        );
+        void setCache("messages", cacheKey, messages);
 
-        messages = [...left, ...right].sort((first, second) => {
-          const firstId = BigInt(first.id);
-          const secondId = BigInt(second.id);
-          if (firstId === secondId) return 0;
-          return firstId < secondId ? -1 : 1;
-        });
-      } else if (before) {
-        messages = await execNormalizedMany<APIMessage>(
-          db.query.messagesTable.findMany({
-            with: {
-              author: {
-                columns: publicUserColumns,
-              },
-              repliedTo: true,
-            },
-            where: and(
-              eq(messagesTable.channelId, BigInt(channelId)),
-              lt(messagesTable.id, BigInt(before)),
-            ),
-            orderBy: desc(messagesTable.id),
-            limit,
-          }),
-        );
-      } else if (after) {
-        messages = await execNormalizedMany<APIMessage>(
-          db.query.messagesTable.findMany({
-            with: {
-              author: {
-                columns: publicUserColumns,
-              },
-              repliedTo: true,
-            },
-            where: and(
-              eq(messagesTable.channelId, BigInt(channelId)),
-              gte(messagesTable.id, BigInt(after)),
-            ),
-            orderBy: asc(messagesTable.id),
-            limit,
-          }),
-        );
-      } else {
-        messages = await execNormalizedMany<APIMessage>(
-          db.query.messagesTable.findMany({
-            with: {
-              author: {
-                columns: publicUserColumns,
-              },
-              repliedTo: true,
-            },
-            where: eq(messagesTable.channelId, BigInt(channelId)),
-            orderBy: desc(messagesTable.id),
-            limit,
-          }),
-        );
+        if (!hasBlockedAuthor(messages, blockedIds))
+          return res
+            .status(HttpStatusCode.Success)
+            .json(hideBlockedReplies(messages, blockedIds));
       }
 
-      const messagesWithExpressions = await hydrateMessagesForResponse(
-        messages,
+      const visibleMessages = await hydrateMessagesForResponse(
+        hideBlockedReplies(
+          await findMessagePage(channel.id, pageQuery, blockedIds),
+          blockedIds,
+        ),
         user.id,
       );
 
-      const blockedIds = await getBlockedUserIds(user.id);
-      const visibleMessages = filterByBlockedAuthors(
-        messagesWithExpressions,
-        blockedIds,
-      );
-
       res.status(HttpStatusCode.Success).json(visibleMessages);
-
-      void setCache("messages", cacheKey, visibleMessages);
     } catch (err) {
       next(err);
     }
@@ -480,13 +435,12 @@ export default class MessagesController {
       }
 
       let message = await getCache("message", messageId);
-      if (!message)
+      if (!message || String(message.channelId) !== String(channel.id))
         message = await execNormalized<APIMessage>(
           db.query.messagesTable.findFirst({
             with: {
-              author: true,
+              author: { columns: publicUserColumns },
               channel: true,
-              repliedTo: true,
             },
             where: and(
               eq(messagesTable.id, BigInt(messageId)),
@@ -883,6 +837,8 @@ export default class MessagesController {
         });
       }
 
+      await assertDmRecipient(channel, user.id);
+
       const message = await db.query.messagesTable.findFirst({
         where: and(
           eq(messagesTable.id, BigInt(messageId)),
@@ -975,7 +931,7 @@ export default class MessagesController {
                 {
                   ...inserted,
                   channel,
-                  author: user,
+                  author: toPublicUser(user),
                 },
               ],
               user.id,
@@ -1019,6 +975,8 @@ export default class MessagesController {
           needed: ["PinMessages"],
         });
       }
+
+      await assertDmRecipient(channel, user.id);
 
       const message = await db.query.messagesTable.findFirst({
         where: and(
@@ -1105,9 +1063,11 @@ export default class MessagesController {
         await requireChannelPermissions({
           channelId: channel.id,
           userId: user.id,
-          needed: ["ViewChannel"],
+          needed: ["ViewChannel", "ReadMessageHistory"],
         });
       }
+
+      await assertDmRecipient(channel, user.id);
 
       const rows = await execNormalizedMany<APIMessage>(
         db.query.messagesTable.findMany({
@@ -1149,7 +1109,7 @@ export default class MessagesController {
         await requireChannelPermissions({
           channelId: channel.id,
           userId: user.id,
-          needed: ["ViewChannel"],
+          needed: ["ViewChannel", "ReadMessageHistory"],
         });
       }
 
@@ -1217,6 +1177,7 @@ export default class MessagesController {
         (await getMemberRoles(space.id, user.id)).map((role) =>
           String(role.id),
         ),
+        permissionFlags.ViewChannel | permissionFlags.ReadMessageHistory,
       );
       const textChannels = visibleChannels.filter(
         (channel) => channel.type === ChannelType.Text,
@@ -1228,19 +1189,29 @@ export default class MessagesController {
         return;
       }
 
+      const byContentType = searchesByContentType(query);
       const whereConditions = await buildMessageSearchWhere(query, {
         currentUserId: user.id,
-        channelIds: textChannelIds,
+        channelIds: byContentType ? undefined : textChannelIds,
         visibleChannels: textChannels,
         allowChannelFilter: true,
       });
-      const where = combineMessageSearchWhere(whereConditions);
+      const where = byContentType
+        ? inArray(
+            messagesTable.id,
+            await findNewestMatchesPerChannel(
+              textChannelIds,
+              whereConditions,
+              SPACE_SEARCH_LIMIT,
+            ),
+          )
+        : combineMessageSearchWhere(whereConditions);
 
       const rows = await execNormalizedMany<APIMessage>(
         db.query.messagesTable.findMany({
           where,
           orderBy: desc(messagesTable.id),
-          limit: 50,
+          limit: SPACE_SEARCH_LIMIT,
           with: {
             author: {
               columns: publicUserColumns,

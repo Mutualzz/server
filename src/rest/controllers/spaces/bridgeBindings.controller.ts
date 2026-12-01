@@ -4,8 +4,10 @@ import {
   bridgeVoiceBindingsTable,
   channelsTable,
   db,
+  usersTable,
 } from "@mutualzz/database";
-import { DiscordBridgePeer } from "@mutualzz/bot/bridge/DiscordBridgePeer";
+import { DiscordRemote } from "@mutualzz/bot/bridge/DiscordRemote";
+import { AppBridgePeer, MinecraftRemote } from "@mutualzz/minecraft";
 import { ChannelType, HttpException, HttpStatusCode } from "@mutualzz/types";
 import { Snowflake } from "@mutualzz/util";
 import {
@@ -31,6 +33,29 @@ export default class BridgeBindingsController {
         req.body ?? {},
       );
 
+      const account = await db.query.usersTable.findFirst({
+        columns: { discordId: true },
+        where: eq(usersTable.id, BigInt(req.user.id)),
+      });
+      if (!account?.discordId) {
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "Link your Discord account before connecting a Discord channel",
+        );
+      }
+
+      const canManage = await DiscordRemote.canUserManageChannel(
+        account.discordId.toString(),
+        guildId,
+        channelId,
+      );
+      if (!canManage) {
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "You need Manage Server on that Discord server, and the bot must be able to see the channel",
+        );
+      }
+
       const existing = await db.query.bridgeDiscordBindingsTable.findFirst({
         where: and(
           eq(bridgeDiscordBindingsTable.bridgeId, bridge.id),
@@ -38,12 +63,9 @@ export default class BridgeBindingsController {
         ),
       });
 
-      const names = await DiscordBridgePeer.resolveBindingNames(
-        guildId,
-        channelId,
-      );
+      const names = await DiscordRemote.resolveBindingNames(guildId, channelId);
 
-      const canAccess = await DiscordBridgePeer.canAccessChannel(
+      const canAccess = await DiscordRemote.canAccessChannel(
         guildId,
         channelId,
       );
@@ -60,7 +82,8 @@ export default class BridgeBindingsController {
           .set({ guildId, channelId, webhookId: null, webhookToken: null })
           .where(eq(bridgeDiscordBindingsTable.id, existing.id))
           .returning();
-        void DiscordBridgePeer.reloadBindings();
+        void DiscordRemote.reloadBindings();
+        AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
         res.json({
           id: updated.id.toString(),
           serverId: updated.serverId,
@@ -82,8 +105,9 @@ export default class BridgeBindingsController {
         })
         .returning();
 
-      void DiscordBridgePeer.reloadBindings();
+      void DiscordRemote.reloadBindings();
 
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
       res.status(HttpStatusCode.Created).json({
         id: created.id.toString(),
         serverId: created.serverId,
@@ -142,6 +166,11 @@ export default class BridgeBindingsController {
           })
           .where(eq(bridgeVoiceBindingsTable.id, existing.id))
           .returning();
+        AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
+        void MinecraftRemote.pushVoiceRooms(
+          bridge.id.toString(),
+          updated.serverId,
+        );
         res.json({
           id: updated.id.toString(),
           serverId: updated.serverId,
@@ -164,6 +193,11 @@ export default class BridgeBindingsController {
         })
         .returning();
 
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
+      void MinecraftRemote.pushVoiceRooms(
+        bridge.id.toString(),
+        created.serverId,
+      );
       res.status(HttpStatusCode.Created).json({
         id: created.id.toString(),
         serverId: created.serverId,
@@ -197,7 +231,8 @@ export default class BridgeBindingsController {
         .delete(bridgeDiscordBindingsTable)
         .where(eq(bridgeDiscordBindingsTable.id, existing.id));
 
-      void DiscordBridgePeer.reloadBindings();
+      void DiscordRemote.reloadBindings();
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
       res.status(HttpStatusCode.NoContent).send();
     } catch (error) {
       next(error);
@@ -225,6 +260,11 @@ export default class BridgeBindingsController {
         .delete(bridgeVoiceBindingsTable)
         .where(eq(bridgeVoiceBindingsTable.id, existing.id));
 
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
+      void MinecraftRemote.pushVoiceRooms(
+        bridge.id.toString(),
+        existing.serverId,
+      );
       res.status(HttpStatusCode.NoContent).send();
     } catch (error) {
       next(error);

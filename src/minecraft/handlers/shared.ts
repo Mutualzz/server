@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import type { WebSocket } from "ws";
 import type { z } from "zod";
 import { PresenceService } from "../../gateway/presence/Presence.service.ts";
+import { playersForBridge } from "../OnlinePlayers";
 import { customServerName } from "../serverNames.ts";
 import { sendToSocket, type MinecraftSession } from "../SessionRegistry";
 import type { MinecraftPayload } from "../types";
@@ -16,6 +17,13 @@ export const findLinkByUuid = (minecraftUuid: string) =>
   db.query.minecraftLinksTable.findFirst({
     where: eq(minecraftLinksTable.minecraftUuid, minecraftUuid),
   });
+
+export const isPlayerOnSession = (session: MinecraftSession, uuid: string) =>
+  playersForBridge(session.bridgeId).some(
+    (player) =>
+      player.serverId === session.serverId &&
+      player.uuid.toLowerCase() === uuid.toLowerCase(),
+  );
 
 export const makeEventId = (
   session: MinecraftSession,

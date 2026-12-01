@@ -2,7 +2,6 @@ import {
   bridgeMinecraftServersTable,
   bridgesTable,
   bridgeTokensTable,
-  bridgeVoiceBindingsTable,
   db,
 } from "@mutualzz/database";
 import { Logger } from "@mutualzz/logger";
@@ -11,7 +10,11 @@ import { minecraftIdentifyData } from "@mutualzz/validators";
 import { and, eq, isNull } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
+import { AppBridgePeer } from "../AppBridgePeer";
 import { syncBansForServer } from "../Bans.ts";
+import { serverSettingsOf } from "../ServerSettings.ts";
+import { setupTokenName } from "../setupCodes";
+import { listVoiceRoomNames } from "../VoiceRooms.ts";
 import { registerSession, sendToSocket } from "../SessionRegistry";
 import { hashBridgeToken } from "../tokens";
 import type { MinecraftPayload } from "../types";
@@ -33,8 +36,7 @@ export const handleIdentify = async (
     return;
   }
 
-  const { token, serverId, remoteModeration, remoteInventoryEdit } =
-    parsed.data;
+  const { token, serverId } = parsed.data;
 
   const tokenHash = hashBridgeToken(token);
   const tokenRow = await db.query.bridgeTokensTable.findFirst({
@@ -65,26 +67,34 @@ export const handleIdentify = async (
     ),
   });
 
-  if (!existingServer) {
-    await db.insert(bridgeMinecraftServersTable).values({
-      id: BigInt(Snowflake.generate()),
-      bridgeId: bridge.id,
-      serverId,
-      displayName: serverId,
-      remoteInventoryEdit,
-      lastSeenAt: new Date(),
-    });
-  } else {
-    await db
-      .update(bridgeMinecraftServersTable)
-      .set({ lastSeenAt: new Date(), remoteInventoryEdit })
-      .where(eq(bridgeMinecraftServersTable.id, existingServer.id));
-  }
+  const serverRow = existingServer
+    ? (
+        await db
+          .update(bridgeMinecraftServersTable)
+          .set({ lastSeenAt: new Date() })
+          .where(eq(bridgeMinecraftServersTable.id, existingServer.id))
+          .returning()
+      )[0]
+    : (
+        await db
+          .insert(bridgeMinecraftServersTable)
+          .values({
+            id: BigInt(Snowflake.generate()),
+            bridgeId: bridge.id,
+            serverId,
+            displayName: serverId,
+            lastSeenAt: new Date(),
+          })
+          .returning()
+      )[0];
+  const settings = serverSettingsOf(serverRow);
 
   await db
     .update(bridgeTokensTable)
     .set({ lastUsedAt: new Date() })
     .where(eq(bridgeTokensTable.id, tokenRow.id));
+
+  if (socket.readyState !== socket.OPEN) return;
 
   const sessionId = randomUUID();
   const bridgeId = bridge.id.toString();
@@ -93,22 +103,37 @@ export const handleIdentify = async (
     socket,
     sessionId,
     bridgeId,
+    spaceId: bridge.spaceId.toString(),
     serverId,
     tokenId: tokenRow.id.toString(),
     lastHeartbeatAt: Date.now(),
     readyAt: Date.now(),
-    remoteModeration,
-    remoteInventoryEdit,
+    remoteModeration: settings.remoteModeration,
+    remoteInventoryEdit: settings.remoteInventoryEdit,
   });
 
   const voiceRooms = await listVoiceRoomNames(bridgeId, serverId);
 
   sendToSocket(socket, {
     op: "ready",
-    d: { bridgeId, serverId, sessionId, voiceRooms },
+    d: {
+      bridgeId,
+      bridgeName: bridge.name,
+      serverId,
+      sessionId,
+      voiceRooms,
+      settings,
+    },
   });
 
-  if (remoteModeration) {
+  const firstSetupConnect =
+    tokenRow.name === setupTokenName(serverId) && tokenRow.lastUsedAt === null;
+  AppBridgePeer.emitBridgeServersUpdate(
+    bridgeId,
+    firstSetupConnect ? { pairedServerId: serverId } : {},
+  );
+
+  if (settings.remoteModeration) {
     void syncBansForServer(bridgeId, serverId).catch((err) =>
       logger.error(`Ban sync failed for ${bridgeId}/${serverId}: ${err}`),
     );
@@ -117,16 +142,4 @@ export const handleIdentify = async (
   logger.info(
     `Minecraft bridge connected bridge=${bridgeId} server=${serverId}`,
   );
-};
-
-const listVoiceRoomNames = async (bridgeId: string, serverId: string) => {
-  const rows = await db.query.bridgeVoiceBindingsTable.findMany({
-    where: and(
-      eq(bridgeVoiceBindingsTable.bridgeId, BigInt(bridgeId)),
-      eq(bridgeVoiceBindingsTable.serverId, serverId),
-    ),
-  });
-  const names = rows.map((r) => r.name).filter(Boolean);
-  if (!names.includes("default")) names.unshift("default");
-  return [...new Set(names)];
 };

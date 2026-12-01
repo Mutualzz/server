@@ -3,10 +3,9 @@ import {
   isStaffToggleableUserFlag,
   userFlags,
 } from "@mutualzz/bitfield";
-import { deleteCache, invalidateCache } from "@mutualzz/cache";
+import { deleteCache } from "@mutualzz/cache";
 import {
   db,
-  spacesTable,
   staffActionsTable,
   staffNotesTable,
   usersTable,
@@ -27,7 +26,6 @@ import {
   revokeSession,
 } from "@mutualzz/rest/util";
 import {
-  bucketName,
   buildAppealUrl,
   emitEvent,
   emitUserUpdate,
@@ -35,6 +33,7 @@ import {
   fireAndForget,
   generateAppealToken,
   getUser,
+  hardDeleteUser,
   postmark,
   publicUserColumns,
   redis,
@@ -42,7 +41,6 @@ import {
   requireFounder,
   requireStaff,
   resolveUserIdentifier,
-  s3Client,
   Snowflake,
 } from "@mutualzz/util";
 import {
@@ -64,7 +62,6 @@ import {
 } from "@mutualzz/validators";
 import { and, asc, desc, eq, gt, ilike, lt, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import bcrypt from "bcrypt";
 
 const UNVERIFIED_FILTER = "Unverified";
@@ -413,6 +410,18 @@ export default class StaffController {
       ]);
 
       if (disabled) {
+        await revokeAllSessions(target.id);
+
+        fireAndForget(
+          () =>
+            emitEvent({
+              event: "UserForceLogout",
+              user_id: target.id,
+              data: {},
+            }),
+          { label: "event:UserForceLogout (staff.setDisabled)" },
+        );
+
         fireAndForget(
           async () => {
             const appealToken = await generateAppealToken(target.id);
@@ -689,86 +698,15 @@ export default class StaffController {
       if (mode === "hard") {
         requireFounder(actor);
 
-        const ownedSpaces = await db.query.spacesTable.findMany({
-          columns: { id: true, icon: true },
-          where: eq(spacesTable.ownerId, BigInt(target.id)),
-        });
-
         await revokeAllSessions(target.id);
 
-        const auditReason = `@${target.username} (${target.id}) — ${reason}`;
-
-        await db.transaction(async (tx) => {
-          if (ownedSpaces.length > 0) {
-            await tx
-              .delete(spacesTable)
-              .where(eq(spacesTable.ownerId, BigInt(target.id)))
-              .execute();
-          }
-
-          await tx.insert(staffActionsTable).values({
-            id: BigInt(Snowflake.generate()),
+        await hardDeleteUser({
+          userId: BigInt(target.id),
+          staffAudit: {
             actorId: BigInt(actor.id),
-            targetId: BigInt(target.id),
-            action: "user.hard_delete" satisfies StaffActionType,
-            reason: auditReason,
-          });
-
-          await tx
-            .delete(usersTable)
-            .where(eq(usersTable.id, BigInt(target.id)))
-            .execute();
+            reason: `@${target.username} (${target.id}) — ${reason}`,
+          },
         });
-
-        await Promise.all([
-          deleteCache("authUser", target.id),
-          deleteCache("user", target.id),
-        ]);
-
-        for (const space of ownedSpaces) {
-          const spaceId = space.id.toString();
-
-          void deleteCache("space", spaceId);
-          void deleteCache("spaceMembers", spaceId);
-          void invalidateCache("spaceHydrated", spaceId);
-
-          fireAndForget(
-            () =>
-              emitEvent({
-                event: "SpaceDelete",
-                space_id: spaceId,
-                data: { id: spaceId },
-              }),
-            { label: "event:SpaceDelete (staff.hardDeleteUser)" },
-          );
-
-          if (!space.icon) continue;
-
-          const isGif = space.icon.startsWith("a_");
-          const storedExt = isGif ? "gif" : "png";
-
-          fireAndForget(
-            async () => {
-              await s3Client.send(
-                new DeleteObjectCommand({
-                  Bucket: bucketName,
-                  Key: `icons/spaces/${spaceId}/${space.icon}.${storedExt}`,
-                }),
-              );
-            },
-            { label: "s3:delete-space-icon (staff.hardDeleteUser)" },
-          );
-        }
-
-        fireAndForget(
-          () =>
-            emitEvent({
-              event: "UserForceLogout",
-              user_id: target.id,
-              data: {},
-            }),
-          { label: "event:UserForceLogout (staff.hardDeleteUser)" },
-        );
 
         res.status(HttpStatusCode.Success).json({ success: true, hard: true });
         return;

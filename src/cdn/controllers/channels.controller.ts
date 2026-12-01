@@ -7,6 +7,7 @@ import path from "path";
 import sharp from "sharp";
 import { MIME_TYPES } from "../Constants";
 import { contentEtag, normalizeFormat } from "../utils";
+import { AVIF_OPTIONS, limitRender, resizeSquare } from "../utils/render";
 import {
   channelsGetIconParams,
   channelsGetIconQuery,
@@ -87,10 +88,7 @@ export default class ChannelsController {
       if (typeof image.toColourspace === "function")
         image = image.toColourspace("srgb");
 
-      if (size)
-        image = image.resize(size, size, {
-          fit: "cover",
-        });
+      if (size) image = await resizeSquare(image, sourceBody, size);
 
       let actualFormat: string = targetFormat;
 
@@ -125,7 +123,7 @@ export default class ChannelsController {
             image = image.webp({ quality: 80 });
             break;
           case "avif":
-            image = image.avif({ quality: 50 });
+            image = image.avif(AVIF_OPTIONS);
             break;
           case "jpg":
             image = image.jpeg({ mozjpeg: true, quality: 82 });
@@ -141,7 +139,11 @@ export default class ChannelsController {
         }
       }
 
-      const outputBuffer = await image.toBuffer();
+      const outputBuffer = await limitRender(
+        req,
+        { source: sourceBody, size },
+        () => image.toBuffer(),
+      );
 
       const etag = contentEtag(outputBuffer);
       channelIconCache.set(cacheKey, outputBuffer);

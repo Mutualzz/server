@@ -12,12 +12,16 @@ import {
   MAX_MEMBER_SEARCH_RESULTS,
   MAX_ROLE_MEMBER_RESULTS,
 } from "@mutualzz/validators";
-import { and, eq, ilike, inArray, ne, or } from "drizzle-orm";
+import { and, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   type HydratedSpaceMember,
   loadSpaceMembers,
 } from "../memberList/loadSpaceMembers.ts";
+import {
+  escapeLikePattern,
+  nameMatches,
+} from "../memberList/memberNameMatch.ts";
 import { Send } from "../util/Send";
 import { SessionRuntime } from "../util/SessionRuntime";
 import type { WebSocket } from "../util/WebSocket";
@@ -36,17 +40,17 @@ const reply = (socket: WebSocket, nonce: string, result: ChunkResult) =>
     d: { nonce, ...result },
   });
 
-function escapeLikePattern(value: string) {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
-}
+function nameMatchRank(query: string) {
+  const exactPattern = escapeLikePattern(query);
+  const prefixPattern = `${exactPattern}%`;
+  const matchesPattern = (pattern: string) =>
+    or(
+      ilike(spaceMembersTable.nickname, pattern),
+      ilike(usersTable.globalName, pattern),
+      ilike(usersTable.username, pattern),
+    );
 
-function nameMatches(query: string) {
-  const pattern = `%${escapeLikePattern(query)}%`;
-  return or(
-    ilike(spaceMembersTable.nickname, pattern),
-    ilike(usersTable.globalName, pattern),
-    ilike(usersTable.username, pattern),
-  );
+  return sql`case when ${matchesPattern(exactPattern)} then 0 when ${matchesPattern(prefixPattern)} then 1 else 2 end`;
 }
 
 async function findMatchingUserIds(
@@ -91,6 +95,7 @@ async function findMutualMembers(
         nameMatches(query),
       ),
     )
+    .orderBy(nameMatchRank(query))
     .limit(limit);
 
   const userIdsBySpace = new Map<Snowflake, Snowflake[]>();

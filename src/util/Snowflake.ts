@@ -1,7 +1,13 @@
+import { hostsService, isSplitProcess, SERVICE_NAMES } from "./Services";
+
+const serviceIndex = isSplitProcess()
+    ? SERVICE_NAMES.findIndex(hostsService)
+    : 0;
+
 export class Snowflake {
     static readonly EPOCH = 1735737360000;
     static INCREMENT = BigInt(0); // max 4095
-    static processId = BigInt(0 % 31); // max 31
+    static processId = BigInt(serviceIndex % 31); // max 31
     static workerId = BigInt(0 % 31); // max 31
 
     constructor() {
@@ -55,7 +61,8 @@ export class Snowflake {
             BigInt((timestamp ?? Date.now()) - Snowflake.EPOCH) << BigInt(22);
         const worker = Snowflake.workerId << 17n;
         const process = Snowflake.processId << 12n;
-        const increment = Snowflake.INCREMENT++;
+        const increment = Snowflake.INCREMENT;
+        Snowflake.INCREMENT = (increment + 1n) % 4096n;
 
         return BigInt(time | worker | process | increment);
     }

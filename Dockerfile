@@ -17,4 +17,4 @@ COPY --from=build /app /app
 
 WORKDIR /app/apps/server
 EXPOSE 3000 3001 4000 3015
-CMD ["pnpm", "start"]
+CMD ["node", "-r", "dotenv/config", "./dist/bundle/index.mjs"]

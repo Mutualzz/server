@@ -158,7 +158,7 @@ export const createInventoryEdit = async (input: {
   if (!server) throw new InventoryEditError("Unknown server");
   if (!server.remoteInventoryEdit) {
     throw new InventoryEditError(
-      "Inventory editing is disabled on this server (remoteInventoryEdit in the plugin config)",
+      "Inventory editing is disabled on this server. Turn it on in the server's bridge settings",
     );
   }
 

@@ -44,7 +44,7 @@ export interface OAuthStatePayload {
   userId: string;
   returnTo: string;
   provider: ConnectionProvider;
-  codeVerifier?: string;
+  verifierHash: string;
 }
 
 export interface StartOAuthResult {
@@ -54,6 +54,7 @@ export interface StartOAuthResult {
 export interface CompleteOAuthInput {
   provider?: ConnectionProvider;
   state: string;
+  verifier?: string;
   code?: string;
   iss?: string;
   openid?: Record<string, string>;

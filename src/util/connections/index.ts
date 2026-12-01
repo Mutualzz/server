@@ -2,7 +2,6 @@ import { db, userConnectionsTable } from "@mutualzz/database";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { redis } from "@mutualzz/util";
 import { and, eq } from "drizzle-orm";
-import crypto from "crypto";
 import {
   createGithubAuthorizeUrl,
   exchangeGithubCode,
@@ -35,6 +34,11 @@ import {
   isAllowedReturnTo,
   providerEnvConfigured,
 } from "./shared.ts";
+import {
+  createOAuthState,
+  matchesVerifier,
+  outdatedClientError,
+} from "../oauthState.ts";
 
 export {
   CONNECTION_PROVIDERS,
@@ -53,27 +57,33 @@ function assertProviderAvailable(provider: ConnectionProvider) {
   }
 }
 
-async function saveState(payload: OAuthStatePayload): Promise<string> {
-  const nonce = crypto.randomBytes(24).toString("hex");
+async function saveState(
+  payload: Omit<OAuthStatePayload, "verifierHash">,
+  isApp: boolean,
+) {
+  const { state, verifier, verifierHash } = createOAuthState(isApp);
   await redis.set(
-    `${STATE_PREFIX}${nonce}`,
-    JSON.stringify(payload),
+    `${STATE_PREFIX}${state}`,
+    JSON.stringify({ ...payload, verifierHash }),
     "EX",
     STATE_TTL_SEC,
   );
-  return nonce;
+  return { state, verifier };
 }
 
-async function takeState(state: string): Promise<OAuthStatePayload> {
-  const raw = await redis.get(`${STATE_PREFIX}${state}`);
-  if (raw) await redis.del(`${STATE_PREFIX}${state}`);
-  if (!raw) {
+async function takeState(
+  state: string,
+  verifier: string | undefined,
+): Promise<OAuthStatePayload> {
+  const raw = await redis.getdel(`${STATE_PREFIX}${state}`);
+  const payload = raw ? (JSON.parse(raw) as OAuthStatePayload) : null;
+  if (!payload || !matchesVerifier(payload.verifierHash, verifier)) {
     throw new HttpException(
       HttpStatusCode.BadRequest,
       "Invalid or expired OAuth state",
     );
   }
-  return JSON.parse(raw) as OAuthStatePayload;
+  return payload;
 }
 
 async function upsertConnection(
@@ -171,25 +181,32 @@ export async function createConnectionAuthorizeUrl(opts: {
   userId: string;
   provider: ConnectionProvider;
   returnTo: string;
-}): Promise<{ url: string }> {
+  verify: boolean;
+}): Promise<{ url: string; state: string; verifier: string }> {
   assertProviderAvailable(opts.provider);
   if (!isAllowedReturnTo(opts.returnTo)) {
     throw new HttpException(HttpStatusCode.BadRequest, "Invalid returnTo");
   }
 
-  const state = await saveState({
-    userId: opts.userId,
-    returnTo: opts.returnTo,
-    provider: opts.provider,
-  });
+  const isApp = opts.returnTo.startsWith("mutualzz://");
+  if (isApp && !opts.verify) throw outdatedClientError();
+
+  const { state, verifier } = await saveState(
+    {
+      userId: opts.userId,
+      returnTo: opts.returnTo,
+      provider: opts.provider,
+    },
+    isApp,
+  );
 
   switch (opts.provider) {
     case "github":
-      return createGithubAuthorizeUrl(state);
+      return { ...createGithubAuthorizeUrl(state), state, verifier };
     case "twitch":
-      return createTwitchAuthorizeUrl(state);
+      return { ...createTwitchAuthorizeUrl(state), state, verifier };
     case "steam":
-      return createSteamAuthorizeUrl(state);
+      return { ...createSteamAuthorizeUrl(state), state, verifier };
     default:
       throw new HttpException(HttpStatusCode.BadRequest, "Unknown provider");
   }
@@ -202,7 +219,7 @@ export async function handleConnectionOAuthComplete(
     throw new HttpException(HttpStatusCode.BadRequest, "Missing state");
   }
 
-  const payload = await takeState(input.state);
+  const payload = await takeState(input.state, input.verifier);
   const provider = payload.provider;
   if (input.provider && input.provider !== provider) {
     throw new HttpException(HttpStatusCode.BadRequest, "Provider mismatch");

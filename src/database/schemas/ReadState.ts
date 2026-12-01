@@ -1,5 +1,6 @@
 import {
     bigint,
+    index,
     integer,
     pgTable,
     primaryKey,
@@ -39,5 +40,6 @@ export const readStatesTable = pgTable(
     },
     (table) => [
         primaryKey({ columns: [table.userId, table.channelId, table.type] }),
+        index("read_states_channel_id_idx").on(table.channelId),
     ],
 );

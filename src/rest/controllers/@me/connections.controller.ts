@@ -61,16 +61,19 @@ export default class ConnectionsController {
         throw new HttpException(HttpStatusCode.BadRequest, "Invalid provider");
       }
 
+      const startBody = oauthStartBody.parse(req.body ?? {});
       const returnTo =
-        oauthStartBody.parse(req.body ?? {}).returnTo ??
+        startBody.returnTo ??
         `${process.env.FRONTEND_URL?.replace(/\/$/, "") ?? ""}/@me?connections=connected`;
 
-      const { url } = await createConnectionAuthorizeUrl({
-        userId: user.id,
-        provider,
-        returnTo,
-      });
-      res.json({ url });
+      res.json(
+        await createConnectionAuthorizeUrl({
+          userId: user.id,
+          provider,
+          returnTo,
+          verify: startBody.verify ?? false,
+        }),
+      );
     } catch (err) {
       next(err);
     }
@@ -79,7 +82,7 @@ export default class ConnectionsController {
   static async completeOAuth(req: Request, res: Response, next: NextFunction) {
     try {
       const body = parseOrBadRequest(connectionOAuthCompleteBody, req.body);
-      const { state, code, iss, openid } = body;
+      const { state, verifier, code, iss, openid } = body;
       const provider =
         body.provider && isConnectionProvider(body.provider)
           ? body.provider
@@ -88,6 +91,7 @@ export default class ConnectionsController {
       const result = await handleConnectionOAuthComplete({
         provider,
         state,
+        verifier,
         code,
         iss,
         openid,

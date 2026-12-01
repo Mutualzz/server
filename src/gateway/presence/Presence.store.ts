@@ -5,6 +5,7 @@ import type {
   Snowflake,
 } from "@mutualzz/types";
 import { redis } from "@mutualzz/util";
+import { hostsService } from "@mutualzz/util/Services.ts";
 import { MAX_ACTIVITIES } from "./Presence.validator.ts";
 
 interface Entry {
@@ -384,7 +385,9 @@ export class PresenceStore {
     const missingUserIds: Snowflake[] = [];
 
     for (const userId of userIds) {
-      const local = this.entries.get(userId);
+      const local = hostsService("realtime")
+        ? this.entries.get(userId)
+        : undefined;
       if (local && local.expiresAt > now) presences.set(userId, local.presence);
       else missingUserIds.push(userId);
     }
@@ -421,10 +424,11 @@ export class PresenceStore {
       const parsed = JSON.parse(raw) as PresencePayload;
       if (!parsed) return null;
 
-      this.entries.set(userId, {
-        presence: parsed,
-        expiresAt: now + this.ttlMs,
-      });
+      if (hostsService("realtime"))
+        this.entries.set(userId, {
+          presence: parsed,
+          expiresAt: now + this.ttlMs,
+        });
 
       return parsed;
     } catch {

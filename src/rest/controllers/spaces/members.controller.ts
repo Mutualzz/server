@@ -5,6 +5,7 @@ import {
   setCache,
 } from "@mutualzz/cache";
 import {
+  allowLongStatements,
   channelsTable,
   db,
   invitesTable,
@@ -13,11 +14,11 @@ import {
   spaceBansTable,
   spaceMemberRolesTable,
   spaceMembersTable,
+  spacesTable,
   userSettingsTable,
   voiceModerationTable,
 } from "@mutualzz/database";
 import {
-  type APIChannel,
   type APIMessage,
   type APISpaceMember,
   type APIUserSettings,
@@ -27,6 +28,8 @@ import {
   InviteType,
 } from "@mutualzz/types";
 import {
+  assertSpaceNotInLockdown,
+  attachMemberCounts,
   emitEvent,
   execNormalized,
   execNormalizedMany,
@@ -53,11 +56,16 @@ import {
   validateRoleMemberParams,
   validateRoleParams,
 } from "@mutualzz/validators";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import { permissionFlags } from "@mutualzz/bitfield";
+import { isSpaceVanityCode } from "@mutualzz/util/vanityInvites";
 import dayjs from "dayjs";
-import { VoiceStateService } from "@mutualzz/gateway";
+import { VoiceRemote } from "@mutualzz/gateway";
+import {
+  handleSpaceMemberAdded,
+  handleSpaceMemberRemoved,
+} from "@mutualzz/minecraft";
 import { z } from "zod";
 import {
   assertHierarchyCanAffectRole,
@@ -69,6 +77,31 @@ function topPos(rows: { position: number }[]) {
   for (const r of rows) t = Math.max(t, r.position);
   return t;
 }
+
+const announceBulkDelete = async (
+  spaceId: string,
+  messages: Pick<APIMessage, "id" | "channelId">[],
+) => {
+  if (messages.length === 0) return;
+
+  const channelIds = [
+    ...new Set(messages.map((message) => String(message.channelId))),
+  ];
+
+  await Promise.all([
+    ...messages.map((message) => deleteCache("message", String(message.id))),
+    ...channelIds.map((channelId) => invalidateCache("messages", channelId)),
+  ]);
+
+  await emitEvent({
+    event: "MessageDeleteBulk",
+    space_id: spaceId,
+    data: messages.map((message) => ({
+      id: message.id,
+      channelId: message.channelId,
+    })),
+  });
+};
 
 export default class MembersController {
   static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -266,48 +299,93 @@ export default class MembersController {
       const member = await getMember(space.id, user.id);
       if (member) return res.status(HttpStatusCode.Success).json(member);
 
+      assertSpaceNotInLockdown(space);
+
       const { channelId, code } = validateMembersAddBody.parse(req.body);
+      const isVanityJoin = isSpaceVanityCode(space, code);
 
       const newMember = await db.transaction(async (tx) => {
-        const invite = await tx.query.invitesTable.findFirst({
-          where: and(
-            eq(invitesTable.code, code),
-            eq(invitesTable.channelId, BigInt(channelId)),
-            eq(invitesTable.spaceId, BigInt(space.id)),
-          ),
-        });
+        if (!isVanityJoin) {
+          const invite = await tx.query.invitesTable.findFirst({
+            where: and(
+              eq(invitesTable.code, code),
+              eq(invitesTable.channelId, BigInt(channelId)),
+              eq(invitesTable.spaceId, BigInt(space.id)),
+            ),
+          });
 
-        if (!invite)
-          throw new HttpException(
-            HttpStatusCode.BadRequest,
-            "Invalid invite code",
-          );
+          if (!invite)
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invalid invite code",
+            );
 
-        if (invite.expiresAt && dayjs().isAfter(dayjs(invite.expiresAt))) {
-          await tx.delete(invitesTable).where(eq(invitesTable.code, code));
+          const inviteChannel = await tx.query.channelsTable.findFirst({
+            columns: { id: true },
+            where: and(
+              eq(channelsTable.id, BigInt(channelId)),
+              eq(channelsTable.spaceId, BigInt(space.id)),
+            ),
+          });
 
-          await deleteCache("invite", code);
-          await invalidateCache("invites", space.id);
+          if (!inviteChannel)
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invalid invite code",
+            );
 
-          throw new HttpException(HttpStatusCode.BadRequest, "Invite expired");
-        }
+          if (invite.expiresAt && dayjs().isAfter(dayjs(invite.expiresAt))) {
+            await tx.delete(invitesTable).where(eq(invitesTable.code, code));
 
-        if (invite.type !== InviteType.Space)
-          throw new HttpException(HttpStatusCode.BadRequest, "Invalid invite");
+            await deleteCache("invite", code);
+            await invalidateCache("invites", space.id);
 
-        const maxUses = Number(invite.maxUses);
-        const uses = Number(invite.uses);
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invite expired",
+            );
+          }
 
-        if (maxUses !== 0 && uses >= maxUses) {
-          await tx.delete(invitesTable).where(eq(invitesTable.code, code));
+          if (invite.type !== InviteType.Space)
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invalid invite",
+            );
 
-          await deleteCache("invite", code);
-          await invalidateCache("invites", space.id);
+          const maxUses = Number(invite.maxUses);
+          const uses = Number(invite.uses);
 
-          throw new HttpException(
-            HttpStatusCode.BadRequest,
-            "Invite has reached its maximum uses",
-          );
+          if (maxUses !== 0 && uses >= maxUses) {
+            await tx.delete(invitesTable).where(eq(invitesTable.code, code));
+
+            await deleteCache("invite", code);
+            await invalidateCache("invites", space.id);
+
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invite has reached its maximum uses",
+            );
+          }
+
+          const [claimedInvite] = await tx
+            .update(invitesTable)
+            .set({ uses: sql`${invitesTable.uses} + 1` })
+            .where(
+              and(
+                eq(invitesTable.code, code),
+                or(
+                  eq(invitesTable.maxUses, 0),
+                  lt(invitesTable.uses, invitesTable.maxUses),
+                ),
+              ),
+            )
+            .returning({ code: invitesTable.code });
+
+          if (!claimedInvite)
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invite has reached its maximum uses",
+            );
         }
 
         const createdMember = await execNormalized<APISpaceMember | null>(
@@ -334,25 +412,16 @@ export default class MembersController {
           spaceId: BigInt(space.id),
         });
 
-        await tx
-          .update(invitesTable)
-          .set({ uses: uses + 1 })
-          .where(eq(invitesTable.code, code));
+        if (isVanityJoin)
+          await tx
+            .update(spacesTable)
+            .set({ vanityUses: sql`${spacesTable.vanityUses} + 1` })
+            .where(eq(spacesTable.id, BigInt(space.id)));
 
         return createdMember;
       });
 
-      let channels = await getCache("channels", space.id);
-
-      if (!channels)
-        channels = await execNormalizedMany<APIChannel>(
-          db.query.channelsTable.findMany({
-            where: eq(channelsTable.spaceId, BigInt(space.id)),
-            with: {
-              parent: true,
-            },
-          }),
-        );
+      const [countedSpace] = await attachMemberCounts([space]);
 
       const members = await execNormalizedMany<APISpaceMember>(
         db.query.spaceMembersTable.findMany({
@@ -382,16 +451,18 @@ export default class MembersController {
             }),
         },
         {
+          label: "bridge:spaceMemberAdded",
+          run: () => handleSpaceMemberAdded(space.id, user.id),
+        },
+        {
           label: "event:SpaceCreate",
           run: () =>
             emitEvent({
               event: "SpaceCreate",
               user_id: user.id,
               data: {
-                ...space,
+                ...countedSpace,
                 members,
-                channels,
-                memberCount: members.length + 1,
               },
             }),
         },
@@ -399,10 +470,6 @@ export default class MembersController {
           label: "cache:set:spaceMember",
           run: () =>
             setCache("spaceMember", `${space.id}:${user.id}`, newMember),
-        },
-        {
-          label: "cache:set:channels",
-          run: () => setCache("channels", space.id, channels),
         },
         {
           label: "cache:invalidate:spaceMembers",
@@ -486,6 +553,8 @@ export default class MembersController {
           ),
         );
 
+      await deleteCache("memberRoles", `${space.id}:${member.userId}`);
+
       res.status(HttpStatusCode.Success).json({
         success: true,
       });
@@ -494,11 +563,16 @@ export default class MembersController {
         {
           label: "voice:kickMemberFromVoice",
           run: () =>
-            VoiceStateService.kickMemberFromVoice(
+            VoiceRemote.kickMemberFromVoice(
               space.id,
               member.userId,
               "Left space",
             ),
+        },
+        {
+          label: "bridge:spaceMemberRemoved",
+          run: () =>
+            handleSpaceMemberRemoved(space.id, member.userId, false),
         },
         {
           label: "event:SpaceMemberRemove",
@@ -628,6 +702,10 @@ export default class MembersController {
 
       fireAndForgetAll([
         {
+          label: "voice:recheck",
+          run: () => VoiceRemote.scheduleVoiceRecheck(space.id),
+        },
+        {
           label: "event:SpaceMemberRoleAdd",
           run: () =>
             emitEvent({
@@ -702,6 +780,12 @@ export default class MembersController {
       if (!role)
         throw new HttpException(HttpStatusCode.NotFound, "Role not found");
 
+      if (role.id === BigInt(space.id))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "Cannot assign @everyone role",
+        );
+
       const actorIsOwner = BigInt(user.id) === BigInt(space.ownerId);
       const actorIsAdmin =
         (actorPermissions.bits & permissionFlags.Administrator) ===
@@ -762,6 +846,10 @@ export default class MembersController {
 
       fireAndForgetAll([
         {
+          label: "voice:recheck",
+          run: () => VoiceRemote.scheduleVoiceRecheck(space.id),
+        },
+        {
           label: "event:SpaceMemberRoleAddBulk",
           run: () =>
             emitEvent({
@@ -769,6 +857,18 @@ export default class MembersController {
               space_id: space.id,
               data: { roleId, spaceId, userIds },
             }),
+        },
+        ...userIds.map((userId) => ({
+          label: `cache:delete:spaceMember:${userId}`,
+          run: () => deleteCache("spaceMember", `${space.id}:${userId}`),
+        })),
+        {
+          label: "cache:invalidate:spaceMembers",
+          run: () => invalidateCache("spaceMembers", space.id),
+        },
+        {
+          label: "cache:invalidate:spaceHydrated",
+          run: () => invalidateCache("spaceHydrated", space.id),
         },
         {
           label: "cache:invalidate:memberRoles",
@@ -872,6 +972,10 @@ export default class MembersController {
 
       fireAndForgetAll([
         {
+          label: "voice:recheck",
+          run: () => VoiceRemote.scheduleVoiceRecheck(space.id),
+        },
+        {
           label: "event:SpaceMemberRoleRemove",
           run: () =>
             emitEvent({
@@ -925,8 +1029,8 @@ export default class MembersController {
       const bans = await execNormalizedMany(
         db.query.spaceBansTable.findMany({
           with: {
-            user: { with: publicUserColumns },
-            bannedBy: { with: publicUserColumns },
+            user: { columns: publicUserColumns },
+            bannedBy: { columns: publicUserColumns },
           },
           where: eq(spaceBansTable.spaceId, BigInt(spaceId)),
         }),
@@ -957,8 +1061,8 @@ export default class MembersController {
       const ban = await execNormalized(
         db.query.spaceBansTable.findFirst({
           with: {
-            user: { with: publicUserColumns },
-            bannedBy: { with: publicUserColumns },
+            user: { columns: publicUserColumns },
+            bannedBy: { columns: publicUserColumns },
           },
           where: and(
             eq(spaceBansTable.spaceId, BigInt(spaceId)),
@@ -1030,6 +1134,8 @@ export default class MembersController {
         )
         .execute();
 
+      await deleteCache("memberRoles", `${space.id}:${member.userId}`);
+
       res.status(HttpStatusCode.Success).json({
         spaceId,
         userId: member.userId,
@@ -1039,11 +1145,16 @@ export default class MembersController {
         {
           label: "voice:kickMemberFromVoice",
           run: () =>
-            VoiceStateService.kickMemberFromVoice(
+            VoiceRemote.kickMemberFromVoice(
               space.id,
               member.userId,
               "Kicked from space",
             ),
+        },
+        {
+          label: "bridge:spaceMemberRemoved",
+          run: () =>
+            handleSpaceMemberRemoved(space.id, member.userId, false),
         },
         {
           label: "event:SpaceMemberRemove",
@@ -1136,7 +1247,11 @@ export default class MembersController {
         req.body,
       );
 
+      let deletedMessages: Pick<APIMessage, "id" | "channelId">[] = [];
+
       const ban = await db.transaction(async (tx) => {
+        await allowLongStatements(tx);
+
         await tx
           .delete(spaceMembersTable)
           .where(
@@ -1175,16 +1290,7 @@ export default class MembersController {
               .execute(),
           );
 
-          fireAndForget(() =>
-            emitEvent({
-              event: "MessageDeleteBulk",
-              space_id: space.id,
-              data: messages.map((m) => ({
-                id: m.id,
-                channelId: m.channelId,
-              })),
-            }),
-          );
+          deletedMessages = messages;
 
           return ban;
         }
@@ -1207,19 +1313,12 @@ export default class MembersController {
             .execute(),
         );
 
-        fireAndForget(() =>
-          emitEvent({
-            event: "MessageDeleteBulk",
-            space_id: space.id,
-            data: messages.map((m) => ({
-              id: m.id,
-              channelId: m.channelId,
-            })),
-          }),
-        );
+        deletedMessages = messages;
 
         return ban;
       });
+
+      await deleteCache("memberRoles", `${space.id}:${member.userId}`);
 
       const banResult = {
         ...ban,
@@ -1233,11 +1332,16 @@ export default class MembersController {
         {
           label: "voice:kickMemberFromVoice",
           run: () =>
-            VoiceStateService.kickMemberFromVoice(
+            VoiceRemote.kickMemberFromVoice(
               space.id,
               member.userId,
               "Banned from space",
             ),
+        },
+        {
+          label: "bridge:spaceMemberRemoved",
+          run: () =>
+            handleSpaceMemberRemoved(space.id, member.userId, true),
         },
         {
           label: "event:SpaceMemberRemove",
@@ -1251,6 +1355,10 @@ export default class MembersController {
                 reason: "banned",
               },
             }),
+        },
+        {
+          label: "messages:deleteBulk",
+          run: () => announceBulkDelete(space.id, deletedMessages),
         },
         {
           label: "event:SpaceBanAdd",
@@ -1354,7 +1462,7 @@ export default class MembersController {
             "Invalid voice channel",
           );
 
-        const moved = await VoiceStateService.moveMemberToVoiceChannel(
+        const moved = await VoiceRemote.moveMemberToVoiceChannel(
           space.id,
           userId,
           channelId,
@@ -1415,7 +1523,7 @@ export default class MembersController {
             );
         }
 
-        const kicked = await VoiceStateService.kickMemberFromVoice(
+        const kicked = await VoiceRemote.kickMemberFromVoice(
           space.id,
           userId,
         );
@@ -1517,7 +1625,7 @@ export default class MembersController {
         {
           label: "event:applyMemberVoiceModeration",
           run: () =>
-            VoiceStateService.applyMemberVoiceModeration(space.id, userId),
+            VoiceRemote.applyMemberVoiceModeration(space.id, userId),
         },
         {
           label: "cache:delete:spaceMember",

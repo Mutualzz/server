@@ -17,10 +17,37 @@ interface SaveSessionOpts {
     seq: number;
 }
 
-const pendingSeqPersists = new Map<
-    string,
-    { seq: number; timer: NodeJS.Timeout }
->();
+const SEQ_PERSIST_DELAY_MS = 1000;
+
+const pendingSeqs = new Map<string, number>();
+let seqTimer: NodeJS.Timeout | null = null;
+
+function takePendingSeq(sessionId: string) {
+    const seq = pendingSeqs.get(sessionId);
+    pendingSeqs.delete(sessionId);
+    return seq;
+}
+
+async function writePendingSeqs() {
+    seqTimer = null;
+    if (pendingSeqs.size === 0) return;
+
+    const lastUsedAt = String(Date.now());
+    const pipeline = redis.pipeline();
+    for (const [sessionId, seq] of pendingSeqs) {
+        const key = `gateway:sessions:${sessionId}`;
+        pipeline.hmset(key, { seq: String(seq), lastUsedAt });
+        pipeline.expire(key, SESSION_EXPIRY);
+    }
+    pendingSeqs.clear();
+
+    await pipeline.exec();
+}
+
+export const flushAllSessionSeqs = async () => {
+    if (seqTimer) clearTimeout(seqTimer);
+    await writePendingSeqs();
+};
 
 async function writeSessionSeq(sessionId: string, seq: number) {
     const lastUsedAt = Date.now();
@@ -48,12 +75,7 @@ export const saveSession = async ({
     if (!userId) return;
     userId = userId.toString();
 
-    const pending = pendingSeqPersists.get(sessionId);
-    if (pending) {
-        clearTimeout(pending.timer);
-        pendingSeqPersists.delete(sessionId);
-        seq = Math.max(seq, pending.seq);
-    }
+    seq = Math.max(seq, takePendingSeq(sessionId) ?? seq);
 
     const cached = sessionLRU.get(sessionId);
     if (cached) {
@@ -86,30 +108,21 @@ export const touchSessionSeq = (sessionId: string, seq: number) => {
         sessionLRU.set(sessionId, session);
     }
 
-    const existing = pendingSeqPersists.get(sessionId);
-    if (existing) {
-        existing.seq = Math.max(existing.seq, seq);
-        return;
-    }
+    pendingSeqs.set(
+        sessionId,
+        Math.max(seq, pendingSeqs.get(sessionId) ?? 0),
+    );
+    if (seqTimer) return;
 
-    const entry = {
-        seq,
-        timer: setTimeout(() => {
-            pendingSeqPersists.delete(sessionId);
-            void writeSessionSeq(sessionId, entry.seq).catch(() => null);
-        }, 1000),
-    };
-    entry.timer.unref?.();
-    pendingSeqPersists.set(sessionId, entry);
+    seqTimer = setTimeout(() => {
+        writePendingSeqs().catch(() => null);
+    }, SEQ_PERSIST_DELAY_MS);
+    seqTimer.unref();
 };
 
 export const flushSessionSeq = async (sessionId: string, seq?: number) => {
-    const pending = pendingSeqPersists.get(sessionId);
-    if (pending) {
-        clearTimeout(pending.timer);
-        pendingSeqPersists.delete(sessionId);
-        seq = Math.max(seq ?? 0, pending.seq);
-    }
+    const pending = takePendingSeq(sessionId);
+    if (pending != null) seq = Math.max(seq ?? 0, pending);
     if (seq == null) return;
     await writeSessionSeq(sessionId, seq).catch(() => null);
 };
@@ -135,11 +148,7 @@ export const getSession = async (
 };
 
 export const revokeSession = async (sessionId: string) => {
-    const pending = pendingSeqPersists.get(sessionId);
-    if (pending) {
-        clearTimeout(pending.timer);
-        pendingSeqPersists.delete(sessionId);
-    }
+    pendingSeqs.delete(sessionId);
 
     const session = await getSession(sessionId);
     if (!session) return false;

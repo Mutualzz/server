@@ -1,0 +1,201 @@
+import { Logger } from "@mutualzz/logger";
+import { randomUUID } from "crypto";
+import type Redis from "ioredis";
+import { JSONReplacer } from "./JSON";
+import { redis } from "./Redis";
+
+const logger = new Logger({ tag: "Services" });
+
+export const SERVICE_NAMES = ["rest", "realtime", "cdn", "bot"] as const;
+export type ServiceName = (typeof SERVICE_NAMES)[number];
+
+type RemoteFunction = (...args: any[]) => unknown;
+
+interface RemoteRequest {
+  id: string;
+  replyTo: string;
+  name: string;
+  args: unknown[];
+  undefinedArgs: number[];
+}
+
+interface RemoteReply {
+  id: string;
+  value?: unknown;
+  error?: string;
+}
+
+interface PendingCall {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+const CALL_TIMEOUT_MS = 10_000;
+
+export const PROCESS_ID = randomUUID();
+
+const requestChannel = (service: ServiceName) => `services:call:${service}`;
+const replyChannel = `services:reply:${PROCESS_ID}`;
+
+const parseServices = (): ReadonlySet<ServiceName> => {
+  const requested = (process.env.SERVICES ?? "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+  if (requested.length === 0) return new Set(SERVICE_NAMES);
+
+  const unknown = requested.filter(
+    (name) => !SERVICE_NAMES.includes(name as ServiceName),
+  );
+  if (unknown.length > 0)
+    throw new Error(
+      `Unknown SERVICES: ${unknown.join(", ")} (expected ${SERVICE_NAMES.join(", ")})`,
+    );
+
+  return new Set(requested as ServiceName[]);
+};
+
+const services = parseServices();
+const remoteFunctions = new Map<string, RemoteFunction>();
+const pendingCalls = new Map<string, PendingCall>();
+let subscriber: Redis | null = null;
+
+export const hostsService = (service: ServiceName) => services.has(service);
+
+export const isSplitProcess = () => services.size < SERVICE_NAMES.length;
+
+const settle = ({ id, value, error }: RemoteReply) => {
+  const pending = pendingCalls.get(id);
+  if (!pending) return;
+
+  clearTimeout(pending.timer);
+  pendingCalls.delete(id);
+  if (error === undefined) pending.resolve(value);
+  else pending.reject(new Error(error));
+};
+
+const answer = async ({
+  id,
+  replyTo,
+  name,
+  args,
+  undefinedArgs,
+}: RemoteRequest) => {
+  let reply: RemoteReply;
+  try {
+    const implementation = remoteFunctions.get(name);
+    if (!implementation) throw new Error(`Unknown remote function ${name}`);
+    const restored = args.map((arg, index) =>
+      undefinedArgs.includes(index) ? undefined : arg,
+    );
+    reply = { id, value: await implementation(...restored) };
+  } catch (error) {
+    reply = {
+      id,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  await redis.publish(replyTo, JSON.stringify(reply, JSONReplacer));
+};
+
+const call = async (service: ServiceName, name: string, args: unknown[]) => {
+  const id = randomUUID();
+  const request: RemoteRequest = {
+    id,
+    replyTo: replyChannel,
+    name,
+    args,
+    undefinedArgs: args.flatMap((arg, index) =>
+      arg === undefined ? [index] : [],
+    ),
+  };
+
+  const result = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      settle({ id, error: `${service} did not answer ${name}` });
+    }, CALL_TIMEOUT_MS);
+    pendingCalls.set(id, { resolve, reject, timer });
+  });
+  result.catch(() => null);
+
+  try {
+    const receivers = await redis.publish(
+      requestChannel(service),
+      JSON.stringify(request, JSONReplacer),
+    );
+    if (receivers === 0) settle({ id, error: `${service} is offline` });
+  } catch (error) {
+    settle({ id, error: String(error) });
+  }
+
+  return result;
+};
+
+export function remote<Args extends unknown[], Result>(
+  service: ServiceName,
+  name: string,
+  implementation: (...args: Args) => Result | Promise<Result>,
+  options: { fallback?: (...args: Args) => Result } = {},
+): (...args: Args) => Promise<Result> {
+  const { fallback } = options;
+  remoteFunctions.set(name, implementation as RemoteFunction);
+
+  return async (...args: Args) => {
+    if (hostsService(service)) return implementation(...args);
+
+    try {
+      return (await call(service, name, args)) as Result;
+    } catch (error) {
+      if (!fallback) throw error;
+      logger.warn(`Using the fallback for ${name}: ${error}`);
+      return fallback(...args);
+    }
+  };
+}
+
+export function remoteVoid<Args extends unknown[]>(
+  service: ServiceName,
+  name: string,
+  implementation: (...args: Args) => unknown,
+): (...args: Args) => Promise<void> {
+  return remote<Args, void>(
+    service,
+    name,
+    async (...args) => {
+      await implementation(...args);
+    },
+    { fallback: () => undefined },
+  );
+}
+
+export const startServiceCalls = async () => {
+  if (subscriber || !isSplitProcess()) return;
+
+  subscriber = redis.duplicate();
+  subscriber.on("error", (error) => {
+    logger.error("Service call subscriber error", error);
+  });
+  subscriber.on("message", (channel, raw) => {
+    try {
+      if (channel === replyChannel) settle(JSON.parse(raw) as RemoteReply);
+      else
+        answer(JSON.parse(raw) as RemoteRequest).catch((error: unknown) => {
+          logger.error(`Failed to answer a service call: ${error}`);
+        });
+    } catch (error) {
+      logger.error(`Ignored unreadable service call: ${error}`);
+    }
+  });
+
+  await subscriber.subscribe(
+    replyChannel,
+    ...[...services].map(requestChannel),
+  );
+};
+
+export const stopServiceCalls = () => {
+  subscriber?.disconnect();
+  subscriber = null;
+};

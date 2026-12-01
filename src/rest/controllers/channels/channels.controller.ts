@@ -1,5 +1,10 @@
 import { deleteCache, invalidateCache, setCache } from "@mutualzz/cache";
-import { channelRecipientsTable, channelsTable, db } from "@mutualzz/database";
+import {
+  allowLongStatements,
+  channelRecipientsTable,
+  channelsTable,
+  db,
+} from "@mutualzz/database";
 import type { APIChannel } from "@mutualzz/types";
 import { ChannelType, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
@@ -11,6 +16,7 @@ import {
   generateHash,
   getChannel,
   getSpaceHydrated,
+  isChannelRecipient,
   requireChannelPermissions,
   requireSpacePermissions,
   s3Client,
@@ -33,7 +39,18 @@ import sharp from "sharp";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, } from "@aws-sdk/client-s3";
 import { BitField, channelFlags } from "@mutualzz/bitfield";
 import { z } from "zod";
-import { VoiceStateService } from "@mutualzz/gateway";
+import { findDisplacedChannels } from "@mutualzz/rest/util/channelPositions.ts";
+import { VoiceRemote } from "@mutualzz/gateway";
+
+async function assertParentInSpace(parentId: string, spaceId: string) {
+  const parent = await getChannel(parentId);
+
+  if (!parent || String(parent.spaceId) !== String(spaceId))
+    throw new HttpException(
+      HttpStatusCode.BadRequest,
+      "Invalid parent channel",
+    );
+}
 
 export default class ChannelsController {
   static async getOne(req: Request, res: Response, next: NextFunction) {
@@ -54,7 +71,10 @@ export default class ChannelsController {
           needed: ["ViewChannel"],
         });
 
-      if (channel.recipientIds && !channel.recipientIds.includes(user.id))
+      if (
+        !channel.spaceId &&
+        !(await isChannelRecipient(channel.id, user.id))
+      )
         throw new HttpException(
           HttpStatusCode.Forbidden,
           "You do not have permission to view this channel",
@@ -97,13 +117,14 @@ export default class ChannelsController {
       if (!space)
         throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
-      if (parentId)
+      if (parentId) {
+        await assertParentInSpace(parentId, space.id);
         await requireChannelPermissions({
           userId: user.id,
           channelId: parentId,
           needed: ["ManageChannels"],
         });
-      else
+      } else
         await requireSpacePermissions({
           spaceId,
           userId: user.id,
@@ -375,7 +396,16 @@ export default class ChannelsController {
             "Failed to update group DM",
           );
 
-        res.status(HttpStatusCode.Success).json(updatedChannel);
+        await deleteCache("channel", channel.id);
+
+        const hydratedChannel = await getChannel(channel.id);
+        if (!hydratedChannel)
+          throw new HttpException(
+            HttpStatusCode.InternalServerError,
+            "Failed to retrieve updated group DM",
+          );
+
+        res.status(HttpStatusCode.Success).json(hydratedChannel);
 
         fireAndForgetAll([
           {
@@ -384,12 +414,8 @@ export default class ChannelsController {
               emitEvent({
                 event: "ChannelUpdate",
                 channel_id: channel.id,
-                data: updatedChannel,
+                data: hydratedChannel,
               }),
-          },
-          {
-            label: "cache:set:channel",
-            run: () => setCache("channel", updatedChannel.id, updatedChannel),
           },
         ]);
 
@@ -405,6 +431,9 @@ export default class ChannelsController {
 
       const { name, topic, nsfw, parentId, position } =
         validateChannelBodyUpdate.parse(req.body);
+
+      if (parentId && channel.spaceId)
+        await assertParentInSpace(parentId, channel.spaceId);
 
       const newParentId: bigint | null | undefined =
         parentId === undefined
@@ -436,6 +465,10 @@ export default class ChannelsController {
           "Failed to update channel",
         );
 
+      await deleteCache("channel", channel.id);
+
+      const eventChannel = (await getChannel(channel.id)) ?? updatedChannel;
+
       res.status(HttpStatusCode.Success).json(updatedChannel);
 
       fireAndForgetAll([
@@ -445,12 +478,8 @@ export default class ChannelsController {
             emitEvent({
               event: "ChannelUpdate",
               channel_id: channel.id,
-              data: updatedChannel,
+              data: eventChannel,
             }),
-        },
-        {
-          label: "cache:update:channel",
-          run: () => setCache("channel", updatedChannel.id, updatedChannel),
         },
         ...(updatedChannel.spaceId
           ? [
@@ -458,6 +487,10 @@ export default class ChannelsController {
                 label: "cache:invalidate:spaceHydrated",
                 run: () =>
                   invalidateCache("spaceHydrated", updatedChannel.spaceId!),
+              },
+              {
+                label: "voice:recheck",
+                run: () => VoiceRemote.scheduleVoiceRecheck(updatedChannel.spaceId!),
               },
             ]
           : []),
@@ -485,6 +518,8 @@ export default class ChannelsController {
         needed: ["ManageChannels"],
       });
 
+      const displacedIds: string[] = [];
+
       const newChannels: APIChannel[] = await db.transaction(async (tx) => {
         const updated: APIChannel[] = [];
 
@@ -506,6 +541,9 @@ export default class ChannelsController {
               HttpStatusCode.BadRequest,
               `Channel ${chBody.id} does not belong to space ${spaceId}`,
             );
+
+          if (chBody.parentId)
+            await assertParentInSpace(chBody.parentId, spaceId);
 
           resolved.push({ chBody, channel });
         }
@@ -533,6 +571,42 @@ export default class ChannelsController {
               HttpStatusCode.InternalServerError,
               `Failed to stage channel with ID ${entry.channel.id}`,
             );
+        }
+
+        const requestedIds = new Set(
+          resolved.map(({ channel }) => String(channel.id)),
+        );
+        const takenPositions = new Map<string, Set<number>>();
+        for (const { chBody, channel } of resolved) {
+          const parentKey = String(
+            (chBody.parentId === undefined
+              ? channel.parentId
+              : chBody.parentId) ?? "root",
+          );
+          const taken = takenPositions.get(parentKey) ?? new Set<number>();
+          taken.add(chBody.position ?? channel.position);
+          takenPositions.set(parentKey, taken);
+        }
+
+        const siblings = await tx
+          .select({
+            id: channelsTable.id,
+            parentId: channelsTable.parentId,
+            position: channelsTable.position,
+          })
+          .from(channelsTable)
+          .where(eq(channelsTable.spaceId, BigInt(spaceId)))
+          .orderBy(channelsTable.position, channelsTable.id);
+
+        for (const displaced of findDisplacedChannels(
+          siblings.filter((sibling) => !requestedIds.has(String(sibling.id))),
+          takenPositions,
+        )) {
+          await tx
+            .update(channelsTable)
+            .set({ position: displaced.position })
+            .where(eq(channelsTable.id, displaced.id));
+          displacedIds.push(displaced.id.toString());
         }
 
         for (const { chBody, channel } of resolved) {
@@ -570,16 +644,32 @@ export default class ChannelsController {
         return updated;
       });
 
+      const changedIds = [
+        ...newChannels.map((channel) => String(channel.id)),
+        ...displacedIds,
+      ];
+      await Promise.all(
+        changedIds.map((channelId) => deleteCache("channel", channelId)),
+      );
+
+      const eventChannels = (
+        await Promise.all(changedIds.map((channelId) => getChannel(channelId)))
+      ).filter((channel) => channel !== null);
+
       res.status(HttpStatusCode.Success).json(newChannels);
 
       fireAndForgetAll([
+        {
+          label: "voice:recheck",
+          run: () => VoiceRemote.scheduleVoiceRecheck(spaceId),
+        },
         {
           label: "event:ChannelUpdateBulk",
           run: () =>
             emitEvent({
               event: "ChannelUpdateBulk",
               space_id: spaceId,
-              data: newChannels,
+              data: eventChannels,
             }),
         },
         {
@@ -611,7 +701,7 @@ export default class ChannelsController {
           needed: ["ManageChannels"],
         });
       } else if (
-        channel.ownerId &&
+        !channel.ownerId ||
         BigInt(channel.ownerId) !== BigInt(user.id)
       ) {
         throw new HttpException(
@@ -620,31 +710,35 @@ export default class ChannelsController {
         );
       }
 
-      let deletedChannels: APIChannel[] = [];
+      const deletedChannels = await db.transaction(async (tx) => {
+        await allowLongStatements(tx);
 
-      if (parentOnly === false && channel.type === ChannelType.Category)
-        deletedChannels = await execNormalizedMany<APIChannel>(
-          db
+        const deletedChildren =
+          parentOnly === false && channel.type === ChannelType.Category
+            ? await execNormalizedMany<APIChannel>(
+                tx
+                  .delete(channelsTable)
+                  .where(eq(channelsTable.parentId, BigInt(channel.id)))
+                  .returning(),
+              )
+            : [];
+
+        const deletedParent = await execNormalized<APIChannel | null>(
+          tx
             .delete(channelsTable)
-            .where(eq(channelsTable.parentId, BigInt(channel.id)))
-            .returning(),
+            .where(eq(channelsTable.id, BigInt(channel.id)))
+            .returning()
+            .then((rows) => (rows.length ? rows[0] : null)),
         );
 
-      const deletedParent = await execNormalized<APIChannel | null>(
-        db
-          .delete(channelsTable)
-          .where(eq(channelsTable.id, BigInt(channel.id)))
-          .returning()
-          .then((res) => (res.length ? res[0] : null)),
-      );
+        if (!deletedParent)
+          throw new HttpException(
+            HttpStatusCode.InternalServerError,
+            "Failed to delete channel",
+          );
 
-      if (!deletedParent)
-        throw new HttpException(
-          HttpStatusCode.InternalServerError,
-          "Failed to delete channel",
-        );
-
-      deletedChannels.push(deletedParent);
+        return [...deletedChildren, deletedParent];
+      });
 
       if (parentOnly === false && channel.type === ChannelType.Category) {
         res.status(HttpStatusCode.Success).json(
@@ -660,7 +754,7 @@ export default class ChannelsController {
             .map((ch) => ({
               label: `voice:kickChannelFromVoice:${ch.id}`,
               run: () =>
-                VoiceStateService.kickChannelFromVoice(
+                VoiceRemote.kickChannelFromVoice(
                   ch.spaceId!,
                   ch.id,
                   "Voice channel deleted",
@@ -706,7 +800,7 @@ export default class ChannelsController {
               {
                 label: "voice:kickChannelFromVoice",
                 run: () =>
-                  VoiceStateService.kickChannelFromVoice(
+                  VoiceRemote.kickChannelFromVoice(
                     channel.spaceId!,
                     channel.id,
                     "Voice channel deleted",
@@ -735,6 +829,10 @@ export default class ChannelsController {
               {
                 label: "cache:invalidate:spaceHydrated",
                 run: () => invalidateCache("spaceHydrated", channel.spaceId!),
+              },
+              {
+                label: "voice:recheck",
+                run: () => VoiceRemote.scheduleVoiceRecheck(channel.spaceId!),
               },
             ]
           : []),
@@ -771,6 +869,18 @@ export default class ChannelsController {
       const channel = await getChannel(channelId);
       if (!channel)
         throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
+
+      if (channel.spaceId)
+        await requireChannelPermissions({
+          channelId: channel.id,
+          userId: user.id,
+          needed: ["ViewChannel", "SendMessages"],
+        });
+      else if (!(await isChannelRecipient(channel.id, user.id)))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "You are not part of this channel",
+        );
 
       res.sendStatus(HttpStatusCode.NoContent);
 

@@ -14,6 +14,7 @@ import type { NextFunction, Request, Response } from "express";
 import { LRUCache } from "lru-cache";
 import { MIME_TYPES } from "../Constants";
 import { contentEtag } from "../utils";
+import { limitRender } from "../utils/render";
 
 // Remember upstream failures briefly so a broken image in a popular presence
 // doesn't make us refetch it for every viewer
@@ -42,11 +43,12 @@ export default class ExternalController {
           throw new HttpException(HttpStatusCode.NotFound, "Image not found");
 
         try {
-          output = await renderExternalImage(
-            await fetchExternalImage(url),
-            targetSize,
+          const source = await fetchExternalImage(url);
+          output = await limitRender(req, { source, size: targetSize }, () =>
+            renderExternalImage(source, targetSize),
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof HttpException) throw error;
           failures.set(signature, true);
           throw new HttpException(HttpStatusCode.NotFound, "Image not found");
         }

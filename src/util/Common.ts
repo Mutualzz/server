@@ -11,17 +11,17 @@ import express from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { Client as AppleMusicClient } from "@yujinakayama/apple-music";
 import sharp from "sharp";
-import urlMetadata from "url-metadata";
 import jwt from "jsonwebtoken";
 import fs from "fs";
 import path from "path";
 import { type RedisReply, RedisStore } from "rate-limit-redis";
+import { getClientIp } from "./ClientIp.ts";
 import { redis } from "./Redis";
 import MurmurHash from "imurmurhash";
 import { getExpression, getMember } from "@mutualzz/util/Helpers.ts";
 import { klipyFetch } from "@mutualzz/util/Klipy.ts";
 import { isSafeFetchUrl, isSafeFetchUrlAsync } from "./urlSafety";
-import { linkPreviewAgent, linkPreviewFetch } from "./LinkPreviewProxy";
+import { fetchLinkMetadata, fetchPreviewSafely } from "./LinkPreviewProxy";
 
 type Services =
   | "spotify"
@@ -167,6 +167,23 @@ export const sanitizeContent = (
 };
 
 export const createRouter = () => express.Router({ mergeParams: true });
+
+const decodePath = (path: string) => {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+};
+
+const rateLimitRoute = (req: express.Request) => {
+  const normalizedPath = decodePath(req.originalUrl.split("?")[0])
+    .toLowerCase()
+    .replace(/\/{2,}/g, "/")
+    .replace(/\/+$/, "");
+  return `${req.method}:${normalizedPath}`;
+};
+
 export const createLimiter = (ms: number, limit: number) =>
   rateLimit({
     windowMs: ms,
@@ -189,16 +206,16 @@ export const createLimiter = (ms: number, limit: number) =>
 
     keyGenerator: (req) => {
       if (req.user?.id) {
-        const route = req.originalUrl.split("?")[0];
+        const route = rateLimitRoute(req);
         return `u:${req.user.id}:${route}`;
       }
 
-      const ip = req.ip ?? req.socket.remoteAddress;
+      const ip = getClientIp(req);
 
       if (!ip) return `noip:${req.socket.remotePort ?? "unknown"}`;
 
-      const route = req.originalUrl.split("?")[0];
-      return `ip:${ipKeyGenerator(ip, false)}:${route}`;
+      const route = rateLimitRoute(req);
+      return `ip:${ipKeyGenerator(ip)}:${route}`;
     },
   });
 
@@ -303,7 +320,7 @@ export const fetchTenorMetadata = async (
       };
     }
 
-    const metadata = await urlMetadata(url, { agent: linkPreviewAgent }).catch(
+    const metadata = await fetchLinkMetadata(url).catch(
       () => null,
     );
     if (!metadata) return null;
@@ -346,7 +363,7 @@ export const fetchGiphyMetadata = async (
       };
     }
 
-    const metadata = await urlMetadata(url, { agent: linkPreviewAgent }).catch(
+    const metadata = await fetchLinkMetadata(url).catch(
       () => null,
     );
     if (!metadata) return null;
@@ -380,10 +397,7 @@ export const fetchImgurMetadata = async (
   try {
     if (/i\.imgur\.com/.test(url)) {
       if (!(await isSafeFetchUrlAsync(url))) return null;
-      const res = await linkPreviewFetch(url, {
-        method: "HEAD",
-        redirect: "follow",
-      });
+      const res = await fetchPreviewSafely(url, { method: "HEAD" });
       if (res.url && res.url !== url && !(await isSafeFetchUrlAsync(res.url)))
         return null;
       const ct = res.headers.get("content-type") ?? "";
@@ -399,7 +413,7 @@ export const fetchImgurMetadata = async (
       };
     }
 
-    const metadata = await urlMetadata(url, { agent: linkPreviewAgent }).catch(
+    const metadata = await fetchLinkMetadata(url).catch(
       () => null,
     );
     if (!metadata) return null;
@@ -432,9 +446,7 @@ export const fetchRedgifsMetadata = async (
   spoiler = false,
 ): Promise<APIMessageEmbed | null> => {
   try {
-    const metadata = await urlMetadata(url, {
-      agent: linkPreviewAgent,
-    }).catch(() => null);
+    const metadata = await fetchLinkMetadata(url).catch(() => null);
     if (!metadata) return null;
 
     const media =
@@ -465,10 +477,7 @@ export const fetchDirectGifMetadata = async (
 ): Promise<APIMessageEmbed | null> => {
   try {
     if (!(await isSafeFetchUrlAsync(url))) return null;
-    const res = await linkPreviewFetch(url, {
-      method: "HEAD",
-      redirect: "follow",
-    });
+    const res = await fetchPreviewSafely(url, { method: "HEAD" });
 
     if (res.url && res.url !== url && !(await isSafeFetchUrlAsync(res.url)))
       return null;
@@ -775,9 +784,7 @@ export const buildEmbed = async (
       .replaceAll("__", "")
       .replaceAll("~~", "");
 
-    const metadata = await urlMetadata(normalizedUrl, {
-      agent: linkPreviewAgent,
-    }).catch(() => null);
+    const metadata = await fetchLinkMetadata(normalizedUrl).catch(() => null);
     if (!metadata) return null;
 
     const limit = 500;
@@ -831,8 +838,13 @@ export const buildEmbed = async (
   return embed;
 };
 
+const appUrlPattern =
+  /^https:\/\/mutualzz\.com\/(?:spaces\/\d+(?:\/\d+){0,2}|@me\/\d+\/\d+|feed\/posts\/\d+|users\/[A-Za-z0-9._%]+\/?(?:\?spaceId=\d+)?)\/?$/;
+
 export const buildEmbeds = async (content: string) => {
-  const urls = getUrls(content).slice(0, 5); // Limit to first 5 URLs
+  const urls = getUrls(content)
+    .filter(({ url }) => !appUrlPattern.test(url))
+    .slice(0, 5); // Limit to first 5 URLs
 
   const embeds: APIMessageEmbed[] = [];
   for (const { url, spoiler } of urls) {

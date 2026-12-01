@@ -45,6 +45,11 @@ router.delete(
   createLimiter(5_000, 10),
   DMsController.removeRecipient,
 );
+router.post(
+  "/@me/:channelId/open",
+  createLimiter(60_000, 60),
+  DMsController.reopen,
+);
 router.delete(
   "/@me/:channelId",
   createLimiter(10_000, 50),

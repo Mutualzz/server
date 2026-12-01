@@ -93,6 +93,23 @@ export const messagesTable = pgTable(
     index("message_channel_pinned_idx")
       .on(table.channelId, table.pinnedAt)
       .where(sql`${table.pinned} = true`),
+    index("message_replied_to_id_idx")
+      .on(table.repliedToId)
+      .where(sql`${table.repliedToId} is not null`),
+    index("message_channel_attachments_idx")
+      .on(table.channelId, table.id)
+      .where(sql`${table.attachments} <> '[]'::jsonb`),
+    index("message_channel_embeds_idx")
+      .on(table.channelId, table.id)
+      .where(sql`${table.embeds} <> '[]'::jsonb`),
+    index("message_channel_links_idx")
+      .on(table.channelId, table.id)
+      .where(
+        sql`${table.codedLinks} <> '[]'::jsonb or ${table.content} ~* 'https?://'`,
+      ),
+    index("message_channel_stickers_idx")
+      .on(table.channelId, table.id)
+      .where(sql`${table.expressionIds} <> '{}'::bigint[]`),
     index("message_content_trgm_idx").using(
       "gin",
       table.content.op("gin_trgm_ops"),

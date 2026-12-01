@@ -1,6 +1,11 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
 import { deleteCache, invalidateCache, setCache } from "@mutualzz/cache";
 import {
+  allowLongStatements,
   channelsTable,
   db,
   rolesTable,
@@ -17,20 +22,29 @@ import {
   execNormalizedMany,
   fireAndForgetAll,
   generateHash,
+  getChannel,
   getMember,
   getSpace,
   assertSpaceNotInLockdown,
   attachSpaceTheme,
   getTheme,
+  isFounder,
   isThemeSnowflakeId,
   requireSpacePermissions,
   s3Client,
   Snowflake,
 } from "@mutualzz/util";
-import type { APIChannel, APIRole, APISpace, APISpaceMember, APIUserSettings, } from "@mutualzz/types";
+import type {
+  APIChannel,
+  APIRole,
+  APISpace,
+  APISpaceMember,
+  APIUserSettings,
+} from "@mutualzz/types";
 import { ChannelType, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   imageFileValidator,
+  isReservedVanityCode,
   validateSpaceCreate,
   validateSpaceDeleteParams,
   validateSpaceGetBulkQuery,
@@ -42,7 +56,12 @@ import {
 import { eq, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import sharp from "sharp";
-import { memberFlags, permissionFlags, roleFlags } from "@mutualzz/bitfield";
+import {
+  canSpaceUseVanity,
+  memberFlags,
+  permissionFlags,
+  roleFlags,
+} from "@mutualzz/bitfield";
 
 export default class SpacesController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -144,19 +163,19 @@ export default class SpacesController {
               spaceId: BigInt(newSpace.id),
               flags: roleFlags.Everyone,
               allow:
-              permissionFlags.ViewChannel |
-              permissionFlags.SendMessages |
-              permissionFlags.CreateInvites |
-              permissionFlags.Connect |
-              permissionFlags.Speak |
-              permissionFlags.UseVAD |
-              permissionFlags.AttachFiles |
-              permissionFlags.ReadMessageHistory |
-              permissionFlags.UseExternalEmojis |
-              permissionFlags.UseExternalStickers |
-              permissionFlags.EmbedLinks |
-              permissionFlags.AddReactions |
-              permissionFlags.ChangeNickname,
+                permissionFlags.ViewChannel |
+                permissionFlags.SendMessages |
+                permissionFlags.CreateInvites |
+                permissionFlags.Connect |
+                permissionFlags.Speak |
+                permissionFlags.UseVAD |
+                permissionFlags.AttachFiles |
+                permissionFlags.ReadMessageHistory |
+                permissionFlags.UseExternalEmojis |
+                permissionFlags.UseExternalStickers |
+                permissionFlags.EmbedLinks |
+                permissionFlags.AddReactions |
+                permissionFlags.ChangeNickname,
             })
             .returning()
             .then((res) => (res.length ? res[0] : null)),
@@ -382,10 +401,11 @@ export default class SpacesController {
         needed: ["ManageSpace"],
       });
 
-      const { name, description, crop, themeId } = validateSpaceUpdate.parse({
-        ...req.body,
-        crop: zJsonString.optional().parse(req.body.crop || undefined),
-      });
+      const { name, description, crop, themeId, vanityCode, vanityChannelId } =
+        validateSpaceUpdate.parse({
+          ...req.body,
+          crop: zJsonString.optional().parse(req.body.crop || undefined),
+        });
 
       const iconFile = imageFileValidator.optional().parse(req.file);
       const removeIcon = req.body.icon === "";
@@ -394,6 +414,57 @@ export default class SpacesController {
 
       if (name !== undefined) updates.name = name;
       if (description !== undefined) updates.description = description;
+
+      if (
+        vanityCode !== undefined &&
+        vanityCode !== (space.vanityCode ?? null)
+      ) {
+        if (vanityCode !== null) {
+          if (!canSpaceUseVanity(space.flags))
+            throw new HttpException(
+              HttpStatusCode.Forbidden,
+              "This space can't use a vanity URL",
+            );
+
+          if (isReservedVanityCode(vanityCode) && !isFounder(user))
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "This vanity code is reserved",
+            );
+
+          const existingSpace = await db.query.spacesTable.findFirst({
+            columns: { id: true },
+            where: eq(spacesTable.vanityCode, vanityCode),
+          });
+
+          if (existingSpace)
+            throw new HttpException(
+              HttpStatusCode.Conflict,
+              "This vanity code is already taken",
+            );
+        }
+
+        updates.vanityCode = vanityCode;
+        updates.vanityUses = 0;
+      }
+
+      if (vanityChannelId !== undefined) {
+        if (vanityChannelId !== null) {
+          const landingChannel = await getChannel(vanityChannelId);
+          if (
+            landingChannel?.spaceId !== space.id ||
+            landingChannel.type !== ChannelType.Text
+          )
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invalid landing channel",
+            );
+        }
+
+        updates.vanityChannelId = vanityChannelId
+          ? BigInt(vanityChannelId)
+          : null;
+      }
 
       if (themeId !== undefined) {
         if (themeId === null) {
@@ -542,6 +613,8 @@ export default class SpacesController {
       }
 
       const { settings, deletedSpace } = await db.transaction(async (tx) => {
+        await allowLongStatements(tx);
+
         const updatedSettings = await execNormalized<APIUserSettings | null>(
           tx
             .update(userSettingsTable)

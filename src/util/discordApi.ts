@@ -38,6 +38,7 @@ export interface DiscordUser {
   banner?: string | null;
   accent_color?: number | null;
   email?: string | null;
+  verified?: boolean;
 }
 
 export interface DiscordUserProfile {

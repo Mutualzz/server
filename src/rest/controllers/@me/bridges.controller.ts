@@ -9,19 +9,17 @@ import {
   spaceMembersTable,
 } from "@mutualzz/database";
 import {
-  connectedServerIds,
-  isBridgeOnline,
   linkedUsersByMinecraftUuids,
   listBridgeMessages,
-  playersForBridge,
+  MinecraftRemote,
   publishBridgeEvent,
   removeMember,
   serializeInventory,
   type BridgeChatPayload,
 } from "@mutualzz/minecraft";
-import { DiscordBridgePeer } from "@mutualzz/bot/bridge/DiscordBridgePeer";
+import { DiscordRemote } from "@mutualzz/bot/bridge/DiscordRemote";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
-import { Snowflake } from "@mutualzz/util";
+import { requireNotRestricted, Snowflake } from "@mutualzz/util";
 import {
   bridgeAckBody,
   bridgeChatBody,
@@ -103,11 +101,15 @@ export default class MeBridgesController {
           bridges.map(async (bridge) => {
             const lastAckedId =
               lastAckedByBridge.get(bridge.id.toString()) ?? "";
-            const role = await roleForBridge(bridge, uid);
+            const [role, hubConnected, players] = await Promise.all([
+              roleForBridge(bridge, uid),
+              MinecraftRemote.isBridgeOnline(bridge.id.toString()),
+              MinecraftRemote.playersForBridge(bridge.id.toString()),
+            ]);
             return serializeBridge(bridge, {
               role,
-              hubConnected: isBridgeOnline(bridge.id.toString()),
-              onlineCount: playersForBridge(bridge.id.toString()).length,
+              hubConnected,
+              onlineCount: players.length,
               lastAckedId: lastAckedId.length > 0 ? lastAckedId : null,
               unread: isUnread(bridge.lastMessageId, lastAckedId),
             });
@@ -247,11 +249,22 @@ export default class MeBridgesController {
   static async sendChat(req: Request, res: Response, next: NextFunction) {
     try {
       const { user } = req;
+      requireNotRestricted(user);
+
       const { bridge } = await requireAccessibleBridge(req);
+      if (bridge.status !== 0) {
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "The bridge is archived",
+        );
+      }
+
       const body = parseOrBadRequest(bridgeChatBody, req.body ?? {});
       const { content } = body;
 
-      const connected = connectedServerIds(bridge.id.toString());
+      const connected = await MinecraftRemote.connectedServerIds(
+        bridge.id.toString(),
+      );
       const servers = await db.query.bridgeMinecraftServersTable.findMany({
         where: eq(bridgeMinecraftServersTable.bridgeId, bridge.id),
       });
@@ -262,6 +275,16 @@ export default class MeBridgesController {
         throw new HttpException(
           HttpStatusCode.BadRequest,
           "serverId is required",
+        );
+      }
+
+      const isOnBridge =
+        connected.includes(serverId) ||
+        servers.some((server) => server.serverId === serverId);
+      if (!isOnBridge) {
+        throw new HttpException(
+          HttpStatusCode.NotFound,
+          "Minecraft server not found on this bridge",
         );
       }
 
@@ -313,7 +336,7 @@ export default class MeBridgesController {
         throw new HttpException(HttpStatusCode.Unauthorized, "Unauthorized");
       }
       res.json({
-        botInviteUrl: DiscordBridgePeer.getInviteUrl(),
+        botInviteUrl: await DiscordRemote.getInviteUrl(),
       });
     } catch (error) {
       next(error);

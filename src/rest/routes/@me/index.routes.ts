@@ -14,7 +14,7 @@ router.patch(
 );
 router.patch(
   "/settings",
-  createLimiter(60_000, 10),
+  createLimiter(60_000, 60),
   MeController.updateSettings,
 );
 router.post(
@@ -67,11 +67,7 @@ router.delete(
   createLimiter(60_000, 10),
   MeController.clearActivityHistory,
 );
-router.get(
-  "/sessions",
-  createLimiter(60_000, 30),
-  MeController.getSessions,
-);
+router.get("/sessions", createLimiter(60_000, 30), MeController.getSessions);
 router.delete(
   "/sessions",
   createLimiter(60_000, 5),
@@ -82,10 +78,6 @@ router.delete(
   createLimiter(60_000, 10),
   MeController.revokeSession,
 );
-router.post(
-  "/delete",
-  createLimiter(60_000, 3),
-  MeController.deleteAccount,
-);
+router.post("/delete", createLimiter(60_000, 3), MeController.deleteAccount);
 
 export default router;

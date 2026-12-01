@@ -1,5 +1,7 @@
-import { deflate, inflate } from "pako";
+import { deflateSync, unzipSync } from "node:zlib";
 import type { Compression } from "./Negotation";
+
+const MAX_DECOMPRESSED_BYTES = 8 * 1024 * 1024;
 
 export interface Compressor {
     name: Compression;
@@ -17,8 +19,13 @@ export async function createCompressor(name: Compression): Promise<Compressor> {
     if (name === "zlib-stream") {
         return {
             name: "zlib-stream",
-            compress: (bytes) => toUint8Array(deflate(bytes, { level: 6 })),
-            decompress: (bytes) => toUint8Array(inflate(bytes)),
+            compress: (bytes) => deflateSync(bytes, { level: 6 }),
+            decompress: (bytes) =>
+                toUint8Array(
+                    unzipSync(bytes, {
+                        maxOutputLength: MAX_DECOMPRESSED_BYTES,
+                    }),
+                ),
         };
     }
 

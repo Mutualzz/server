@@ -77,6 +77,10 @@ export const onMinecraftAudioConnection = (
   socket: WebSocket,
   request: IncomingMessage,
 ) => {
+  socket.on("error", (error) => {
+    logger.warn(`Audio WS error: ${error}`);
+  });
+
   void (async () => {
     const token = extractToken(socket, request);
     const record = await resolveMinecraftAudioToken(token);
@@ -111,6 +115,8 @@ export const onMinecraftAudioConnection = (
       return;
     }
 
+    if (socket.readyState !== socket.OPEN) return;
+
     logger.debug(`Audio WS connected userId=${record.userId}`);
     peer.attachAudioSocket(socket);
 
@@ -131,14 +137,13 @@ export const onMinecraftAudioConnection = (
       logger.debug(`Audio WS closed userId=${record.userId}`);
     });
 
-    socket.on("error", (err) => {
-      logger.warn(`Audio WS error userId=${record.userId}: ${err}`);
-    });
-
     try {
       socket.send(JSON.stringify({ t: "ready", userId: record.userId }));
     } catch {
       // ignore
     }
-  })();
+  })().catch((error) => {
+    logger.error(`Audio WS setup failed: ${error}`);
+    socket.close(4000, "internal");
+  });
 };

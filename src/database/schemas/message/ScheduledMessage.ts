@@ -54,6 +54,7 @@ export const scheduledMessagesTable = pgTable(
     index("scheduled_messages_due_idx")
       .on(table.scheduledFor)
       .where(sql`${table.status} = 'pending'`),
+    index("scheduled_messages_channel_id_idx").on(table.channelId),
   ],
 );
 

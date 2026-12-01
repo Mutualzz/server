@@ -1,9 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-condition */
 import { Logger } from "@mutualzz/logger";
 import type { BaseEvent, EVENT } from "@mutualzz/types";
-import amqplib, { type Channel, type ChannelModel } from "amqplib";
-import EventEmitter from "events";
+import amqplib, {
+  type Channel,
+  type ChannelModel,
+  type ConsumeMessage,
+} from "amqplib";
 import { JSONReplacer } from "./JSON";
+import { markShared } from "./SharedPayload";
 
 const logger = new Logger({
   tag: "RabbitMQ",
@@ -11,6 +15,21 @@ const logger = new Logger({
 
 const URI = `amqp://${process.env.RABBIT_USERNAME}:${process.env.RABBIT_PASSWORD}@${process.env.RABBIT_HOSTNAME}:${process.env.RABBIT_PORT}/%2f`;
 const RECONNECT_DELAY_MS = 3000;
+const EVENT_EXCHANGE = "mutualzz.events";
+const HANDLERS_PER_TURN = 50;
+
+type EventHandler = (event: EventOpts) => unknown;
+
+interface Subscription {
+  handler: EventHandler;
+  active: boolean;
+}
+
+interface Delivery {
+  id: string;
+  event: EVENT;
+  content: Buffer;
+}
 
 export class RabbitMQ {
   static connection: ChannelModel | null = null;
@@ -121,18 +140,26 @@ export class RabbitMQ {
           });
         }
 
-        this.channel = await this.connection.createChannel();
-        this.attachChannelHandlers(this.channel, "publish");
+        const channel = await this.connection.createChannel();
+        this.attachChannelHandlers(channel, "publish");
+        await channel.assertExchange(EVENT_EXCHANGE, "fanout", {
+          durable: false,
+        });
+        this.channel = channel;
         this.enabled = true;
         logger.info("Channel created");
+        if (subscriptions.size > 0)
+          ensureEventStream().catch((error: unknown) => {
+            logger.error(`Failed to open event stream: ${error}`);
+          });
       } catch (error) {
         this.connection = null;
         this.channel = null;
         logger.error(`Failed to connect to RabbitMQ: ${error}`);
-        this.scheduleReconnect();
         throw error;
       } finally {
         this.connecting = null;
+        if (!this.channel) this.scheduleReconnect();
       }
     })();
 
@@ -140,18 +167,189 @@ export class RabbitMQ {
   }
 }
 
-export interface EventOpts extends BaseEvent {
-  acknowledge?: () => unknown;
-  channel?: Channel;
-  cancel?: (id?: string) => unknown;
+export type EventOpts = Pick<BaseEvent, "event" | "data">;
+
+const subscriptions = new Map<string, Set<Subscription>>();
+const lostCallbacks = new Set<() => void>();
+const deliveries: Delivery[] = [];
+
+let stream: Promise<void> | null = null;
+let streamGeneration = 0;
+let draining = false;
+
+export const onEventStreamLost = (callback: () => void) => {
+  lostCallbacks.add(callback);
+};
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function runHandler(
+  subscription: Subscription,
+  id: string,
+  event: EVENT,
+  data: unknown,
+) {
+  const onFailure = (error: unknown) => {
+    logger.error(`Failed to handle ${event} on ${id}: ${error}`);
+  };
+
+  try {
+    Promise.resolve(subscription.handler({ event, data })).catch(onFailure);
+  } catch (error) {
+    onFailure(error);
+  }
 }
 
-export interface ListenEventOpts {
-  channel?: Channel;
-  acknowledge?: boolean;
+async function deliver({ id, event, content }: Delivery) {
+  const targets = subscriptions.get(id);
+  if (!targets?.size) return;
+
+  let data: unknown;
+  try {
+    data = JSON.parse(content.toString());
+  } catch (error) {
+    logger.error(`Dropped unreadable ${event} on ${id}: ${error}`);
+    return;
+  }
+  markShared(data);
+
+  let handled = 0;
+  for (const subscription of [...targets]) {
+    if (!subscription.active) continue;
+    runHandler(subscription, id, event, data);
+    handled++;
+    if (handled % HANDLERS_PER_TURN === 0) await nextTurn();
+  }
 }
 
-export const events = new EventEmitter();
+async function drainDeliveries() {
+  if (draining) return;
+  draining = true;
+
+  try {
+    let delivery = deliveries.shift();
+    while (delivery) {
+      await deliver(delivery);
+      delivery = deliveries.shift();
+    }
+  } finally {
+    draining = false;
+  }
+}
+
+function enqueueDelivery(delivery: Delivery) {
+  if (!subscriptions.get(delivery.id)?.size) return;
+  deliveries.push(delivery);
+  void drainDeliveries();
+}
+
+function onStreamMessage(message: ConsumeMessage) {
+  enqueueDelivery({
+    id: message.fields.routingKey,
+    event: message.properties.type as EVENT,
+    content: message.content,
+  });
+}
+
+function loseStream(generation: number) {
+  if (generation !== streamGeneration) return;
+  streamGeneration++;
+  stream = null;
+  if (!RabbitMQ.isEnabled()) return;
+
+  logger.warn("Event stream lost");
+  deliveries.length = 0;
+
+  for (const callback of lostCallbacks) {
+    try {
+      callback();
+    } catch (error) {
+      logger.error(`Event stream lost callback failed: ${error}`);
+    }
+  }
+}
+
+async function openStream(generation: number) {
+  await RabbitMQ.ensureChannel();
+  const connection = RabbitMQ.connection;
+  if (!connection) throw new Error("RabbitMQ connection unavailable");
+
+  const channel = await connection.createChannel();
+  RabbitMQ.attachChannelHandlers(channel, "events");
+  channel.on("close", () => {
+    loseStream(generation);
+  });
+
+  const { queue } = await channel.assertQueue("", {
+    exclusive: true,
+    autoDelete: true,
+  });
+  await channel.bindQueue(queue, EVENT_EXCHANGE, "");
+  await channel.consume(
+    queue,
+    (message) => {
+      if (message) onStreamMessage(message);
+      else channel.close().catch(() => null);
+    },
+    { noAck: true },
+  );
+}
+
+export const ensureEventStream = async () => {
+  if (!RabbitMQ.isEnabled()) return;
+
+  if (!stream) {
+    const opening = openStream(streamGeneration);
+    stream = opening;
+    opening.catch(() => {
+      if (stream === opening) stream = null;
+    });
+  }
+
+  await stream;
+};
+
+export const subscribeEvent = (id: string, handler: EventHandler) => {
+  const subscription: Subscription = { handler, active: true };
+  const existing = subscriptions.get(id) ?? new Set<Subscription>();
+  existing.add(subscription);
+  subscriptions.set(id, existing);
+
+  return () => {
+    subscription.active = false;
+    existing.delete(subscription);
+    if (existing.size === 0 && subscriptions.get(id) === existing)
+      subscriptions.delete(id);
+  };
+};
+
+export const publishToStream = async (
+  id: string,
+  event: string,
+  data: unknown,
+) => {
+  try {
+    const content = Buffer.from(JSON.stringify(data ?? null, JSONReplacer));
+
+    if (!RabbitMQ.isEnabled()) {
+      enqueueDelivery({ id, event: event as EVENT, content });
+      return;
+    }
+
+    const channel = await RabbitMQ.ensureChannel();
+    const success = channel.publish(EVENT_EXCHANGE, id, content, {
+      type: event,
+    });
+
+    if (!success) {
+      logger.debug(`Publish buffer full after ${event} to ${id}`);
+    } else {
+      logger.debug(`Published event ${event} to ${id}`);
+    }
+  } catch (error) {
+    logger.error(`Failed to emit event ${event} to ${id}: ${error}`);
+  }
+};
 
 export const emitEvent = async (payload: BaseEvent) => {
   const id = (
@@ -164,115 +362,5 @@ export const emitEvent = async (payload: BaseEvent) => {
     return;
   }
 
-  if (!RabbitMQ.isEnabled()) {
-    events.emit(id, payload);
-    return;
-  }
-
-  try {
-    const channel = await RabbitMQ.ensureChannel();
-    const data =
-      typeof payload.data === "object"
-        ? JSON.stringify(payload.data, JSONReplacer)
-        : payload.data;
-
-    await channel.assertExchange(id, "fanout", {
-      durable: false,
-    });
-
-    const success = channel.publish(id, "", Buffer.from(`${data}`), {
-      type: payload.event,
-    });
-
-    if (!success) {
-      logger.error(`Failed to publish event ${payload.event} to ${id}`);
-    } else {
-      logger.debug(`Published event ${payload.event} to ${id}`);
-    }
-  } catch (error) {
-    logger.error(`Failed to emit event ${payload.event} to ${id}: ${error}`);
-    RabbitMQ.channel = null;
-  }
-};
-
-const rabbitListen = async (
-  channel: Channel,
-  id: string,
-  callback: (event: EventOpts) => unknown,
-  opts?: { acknowledge?: boolean },
-) => {
-  await channel.assertExchange(id, "fanout", { durable: false });
-  const q = await channel.assertQueue("", {
-    exclusive: true,
-    autoDelete: true,
-  });
-
-  const cancel = async () => {
-    try {
-      await channel.cancel(q.queue);
-      await channel.unbindQueue(q.queue, id, "");
-    } catch (error) {
-      logger.warn(`Failed to cancel listener on ${id}: ${error}`);
-    }
-  };
-
-  await channel.bindQueue(q.queue, id, "");
-  await channel.consume(
-    q.queue,
-    (message) => {
-      if (!message) return;
-
-      const data = JSON.parse(message.content.toString());
-      const event = message.properties.type as EVENT;
-      let acknowledged = false;
-
-      callback({
-        event,
-        data,
-        acknowledge() {
-          if (acknowledged) return;
-          acknowledged = true;
-
-          try {
-            channel.ack(message);
-          } catch (error) {
-            logger.warn(`Failed to ack ${event} on ${id}: ${error}`);
-          }
-        },
-        channel,
-        cancel,
-      });
-    },
-    {
-      noAck: !opts?.acknowledge,
-    },
-  );
-
-  return cancel;
-};
-
-export const listenEvent = async (
-  event: string,
-  callback: (event: EventOpts) => unknown,
-  opts?: ListenEventOpts,
-) => {
-  if (RabbitMQ.connection) {
-    const channel = opts?.channel ?? RabbitMQ.channel;
-    if (!channel)
-      throw new Error("No channel available for listening to events");
-
-    return await rabbitListen(channel, event, callback, {
-      acknowledge: opts?.acknowledge,
-    });
-  }
-
-  const listener = (opts: EventOpts) => callback({ ...opts, cancel });
-  const cancel = async () => {
-    events.removeListener(event, listener);
-    events.setMaxListeners(events.getMaxListeners() - 1);
-  };
-  events.setMaxListeners(events.getMaxListeners() + 1);
-  events.addListener(event, listener);
-
-  return cancel;
+  await publishToStream(id, payload.event, payload.data);
 };

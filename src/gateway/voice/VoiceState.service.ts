@@ -1,5 +1,9 @@
 import crypto from "crypto";
-import { ChannelType, type Snowflake } from "@mutualzz/types";
+import {
+  ChannelType,
+  type Snowflake,
+  type VoiceJoinError,
+} from "@mutualzz/types";
 import type { WebSocket } from "../util/WebSocket";
 import { Send } from "../util/Send";
 import { SessionRuntime } from "../util/SessionRuntime";
@@ -14,6 +18,7 @@ import {
 } from "@mutualzz/util";
 import { canVoiceConnect, canVoiceSpeak } from "../util/VoicePermissions.ts";
 import { logger } from "../Logger.ts";
+import { VOICE_MAX_ROOM_MEMBERS } from "./VoiceState.constants.ts";
 import { voiceScopeKey } from "./VoiceState.util";
 import { PresenceBucket } from "../presence/Presence.bucket.ts";
 import { and, eq } from "drizzle-orm";
@@ -41,6 +46,9 @@ import {
   sessionsForBridge,
   sendToSocket,
 } from "../../minecraft/SessionRegistry.ts";
+
+const isEffectivelyMuted = (state: VoiceState) =>
+  state.selfMute || state.selfDeaf || state.spaceMute || state.spaceDeaf;
 
 export class VoiceStateService {
   static readonly instanceId: string = INSTANCE_ID;
@@ -388,6 +396,21 @@ export class VoiceStateService {
       (String(previous.spaceId) !== String(spaceId) ||
         String(previous.channelId) !== String(requestedChannelId));
 
+    if (
+      (isFirstJoin || isMove) &&
+      (await this.isRoomFull(spaceId, requestedChannelId, userId))
+    ) {
+      await this.rejectVoiceJoin(
+        socket,
+        userId,
+        spaceId,
+        "Voice channel is full",
+        true,
+        "channelFull",
+      );
+      return;
+    }
+
     const moderation = await this.getMemberVoiceModeration(spaceId, userId);
 
     const hasSpeak = isDmVoice
@@ -451,6 +474,8 @@ export class VoiceStateService {
       channelId: requestedChannelId,
       selfMute: selfMuteRequested,
       selfDeaf: selfDeafRequested,
+      selfVideo: body.selfVideo === true,
+      selfStream: body.selfStream === true,
       spaceMute: moderation.spaceMute || !hasSpeak,
       spaceDeaf: moderation.spaceDeaf,
       sessionId,
@@ -470,6 +495,8 @@ export class VoiceStateService {
       String(previous.spaceId ?? "") !== String(next.spaceId ?? "") ||
       previous.selfMute !== next.selfMute ||
       previous.selfDeaf !== next.selfDeaf ||
+      !!previous.selfVideo !== next.selfVideo ||
+      !!previous.selfStream !== next.selfStream ||
       previous.spaceMute !== next.spaceMute ||
       previous.spaceDeaf !== next.spaceDeaf ||
       String(previous.sessionId ?? "") !== String(next.sessionId ?? "") ||
@@ -678,6 +705,14 @@ export class VoiceStateService {
       };
     }
 
+    if (await this.isRoomFull(spaceId, channelId, userId)) {
+      return {
+        ok: false,
+        code: "room_full",
+        message: "This voice channel is full",
+      };
+    }
+
     const voiceEndpoint = this.getVoiceEndpoint();
     if (!voiceEndpoint) {
       return {
@@ -851,8 +886,18 @@ export class VoiceStateService {
   }
 
   /** Leave voice if the active session is a Minecraft client. */
-  static async leaveFromMinecraft(userId: Snowflake): Promise<boolean> {
+  static async leaveFromMinecraft(
+    userId: Snowflake,
+    onlyInSpaceId?: Snowflake,
+  ): Promise<boolean> {
     const existing = await VoiceStateRedis.getState(userId);
+    if (
+      onlyInSpaceId &&
+      existing?.spaceId &&
+      String(existing.spaceId) !== String(onlyInSpaceId)
+    )
+      return false;
+
     if (!existing?.channelId || !existing.spaceId) {
       await revokeMinecraftAudioTokenForUser(String(userId));
       await MinecraftVoicePeers.leave(String(userId));
@@ -872,8 +917,9 @@ export class VoiceStateService {
     userId: Snowflake;
     selfMute: boolean;
     selfDeaf: boolean;
+    spaceId?: Snowflake;
   }): Promise<boolean> {
-    const { userId } = params;
+    const { userId, spaceId } = params;
     const selfDeaf = params.selfDeaf;
     // Discord-style: deafen implies mute.
     const selfMute = selfDeaf || params.selfMute;
@@ -881,6 +927,8 @@ export class VoiceStateService {
     const existing = await VoiceStateRedis.getState(userId);
     if (!existing?.channelId) return false;
     if (existing.client !== "minecraft") return false;
+    if (spaceId && String(existing.spaceId ?? "") !== String(spaceId))
+      return false;
 
     const changed =
       existing.selfMute !== selfMute || existing.selfDeaf !== selfDeaf;
@@ -906,7 +954,7 @@ export class VoiceStateService {
       // Always apply — even when Redis already matched — so a stale paused
       // producer cannot leave the MC peer silently muted.
       MinecraftVoicePeers.get(String(userId))?.setLocalMuted(
-        selfMute || selfDeaf,
+        isEffectivelyMuted(next),
       );
     } catch {
       // ignore
@@ -948,6 +996,7 @@ export class VoiceStateService {
       userId: targetUserId,
     });
     if (!hasConnect) return false;
+    if (await this.isRoomFull(spaceId, channelId, targetUserId)) return false;
 
     const voiceEndpoint = this.getVoiceEndpoint();
     if (!voiceEndpoint) return false;
@@ -985,6 +1034,8 @@ export class VoiceStateService {
     const next: VoiceState = {
       ...existing,
       channelId,
+      selfVideo: false,
+      selfStream: false,
       spaceMute: moderation.spaceMute || !hasSpeak,
       spaceDeaf: moderation.spaceDeaf,
       sessionId,
@@ -1058,7 +1109,7 @@ export class VoiceStateService {
         });
 
         MinecraftVoicePeers.get(String(targetUserId))?.setLocalMuted(
-          next.spaceMute || next.spaceDeaf,
+          isEffectivelyMuted(next),
         );
 
         const audio = await mintMinecraftAudioToken({
@@ -1172,6 +1223,23 @@ export class VoiceStateService {
 
     const isDmVoice = existing.spaceId == null;
 
+    if (
+      existing.spaceId != null &&
+      !(await canVoiceConnect({
+        spaceId: existing.spaceId,
+        channelId: existing.channelId,
+        userId,
+      }))
+    ) {
+      await VoiceStateService.kickMemberFromVoice(
+        existing.spaceId,
+        userId,
+        "Missing permission to connect to this voice channel",
+        existing.channelId,
+      );
+      return;
+    }
+
     if (isDmVoice) {
       const activeCall = await CallRedis.getByChannel(existing.channelId);
       if (!activeCall || activeCall.status === "ended") {
@@ -1256,6 +1324,30 @@ export class VoiceStateService {
     );
   }
 
+  static async recheckMemberVoice(spaceId: Snowflake, userId: Snowflake) {
+    const state = await VoiceStateRedis.getState(userId);
+    if (!state?.channelId || String(state.spaceId) !== String(spaceId)) return;
+
+    const target = { spaceId, channelId: state.channelId, userId };
+
+    if (!(await canVoiceConnect(target))) {
+      await this.kickMemberFromVoice(
+        spaceId,
+        userId,
+        "Missing permission to connect to this voice channel",
+        state.channelId,
+      );
+      return;
+    }
+
+    const [moderation, hasSpeak] = await Promise.all([
+      this.getMemberVoiceModeration(spaceId, userId),
+      canVoiceSpeak(target),
+    ]);
+    if ((moderation.spaceMute || !hasSpeak) !== state.spaceMute)
+      await this.applyMemberVoiceModeration(spaceId, userId);
+  }
+
   static async applyMemberVoiceModeration(
     spaceId: Snowflake,
     targetUserId: Snowflake,
@@ -1293,7 +1385,7 @@ export class VoiceStateService {
     if (existing.client === "minecraft") {
       await setMinecraftVoicePeerLocalMuted(
         String(targetUserId),
-        existing.spaceMute || existing.spaceDeaf,
+        isEffectivelyMuted(existing),
       );
     }
 
@@ -1304,12 +1396,25 @@ export class VoiceStateService {
     );
   }
 
+  private static async isRoomFull(
+    spaceId: Snowflake | null,
+    channelId: Snowflake,
+    joiningUserId: Snowflake,
+  ) {
+    const states = await VoiceStateRedis.listChannelStates(spaceId, channelId);
+    const others = states.filter(
+      (state) => String(state.userId) !== String(joiningUserId),
+    );
+    return others.length >= VOICE_MAX_ROOM_MEMBERS;
+  }
+
   private static async rejectVoiceJoin(
     socket: WebSocket,
     userId: Snowflake,
     spaceId: Snowflake | null,
     reason: string,
     preserveExisting = false,
+    joinError?: VoiceJoinError,
   ) {
     const existing = await VoiceStateRedis.getState(userId);
     if (existing?.channelId) {
@@ -1318,7 +1423,7 @@ export class VoiceStateService {
           op: "Dispatch",
           t: "VoiceStateUpdate",
           s: SessionRuntime.nextSequence(socket.sessionId, socket),
-          d: existing,
+          d: { ...existing, joinError },
         });
         void VoiceStateService.streamStatesToSocket(
           socket,
@@ -1356,6 +1461,7 @@ export class VoiceStateService {
         userId,
         spaceId,
         channelId: null,
+        joinError,
       },
     });
   }

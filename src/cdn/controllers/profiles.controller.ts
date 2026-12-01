@@ -6,7 +6,8 @@ import type { NextFunction, Request, Response } from "express";
 import path from "path";
 import sharp from "sharp";
 import { MIME_TYPES } from "../Constants";
-import { contentEtag, normalizeFormat } from "../utils";
+import { contentEtag, normalizeFormat, playableFrameDelays } from "../utils";
+import { AVIF_OPTIONS, limitRender } from "../utils/render";
 import {
   profilesGetFontParams,
   profilesGetImageParams,
@@ -129,8 +130,14 @@ async function getProfileImage(
   let actualFormat: string = targetFormat;
 
   if (willAnimate) {
+    const { delay } = await sharp(sourceBody, { animated: true }).metadata();
+    const webpOptions = {
+      quality: 80,
+      loop: 0,
+      delay: playableFrameDelays(delay),
+    };
     if (targetFormat === "webp") {
-      image = image.webp({ quality: 80, loop: 0 });
+      image = image.webp(webpOptions);
     } else if (targetFormat === "gif") {
       if (!size) {
         const etag = contentEtag(sourceBody);
@@ -143,10 +150,10 @@ async function getProfileImage(
       }
 
       actualFormat = "webp";
-      image = image.webp({ quality: 80, loop: 0 });
+      image = image.webp(webpOptions);
     } else {
       actualFormat = "webp";
-      image = image.webp({ quality: 80, loop: 0 });
+      image = image.webp(webpOptions);
     }
   } else {
     switch (targetFormat) {
@@ -157,7 +164,7 @@ async function getProfileImage(
         image = image.webp({ quality: 80 });
         break;
       case "avif":
-        image = image.avif({ quality: 50 });
+        image = image.avif(AVIF_OPTIONS);
         break;
       case "jpg":
         image = image.jpeg({ mozjpeg: true, quality: 82 });
@@ -172,7 +179,11 @@ async function getProfileImage(
     }
   }
 
-  const outputBuffer = await image.toBuffer();
+  const outputBuffer = await limitRender(
+    req,
+    { source: sourceBody, size },
+    () => image.toBuffer(),
+  );
 
   const etag = contentEtag(outputBuffer);
   profileImageCache.set(cacheKey, outputBuffer);

@@ -18,21 +18,21 @@ import type {
   APIReportSpaceContent,
   StaffActionType,
 } from "@mutualzz/types";
+import { VoiceRemote } from "@mutualzz/gateway";
 import { ChannelType, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   applySpaceLockdown,
-  bucketName,
+  attachMemberCounts,
+  deleteSpaceAsStaff,
   emitEvent,
   execNormalized,
   execNormalizedMany,
-  fireAndForget,
   fireAndForgetAll,
   formatStaffReportActionReason,
   getFriendIds,
   publicUserColumns,
   requireStaff,
   resolveUserIdentifier,
-  s3Client,
   Snowflake,
 } from "@mutualzz/util";
 import {
@@ -41,7 +41,6 @@ import {
   validateStaffReportTakedownBody,
   validateStaffReportUpdateBody,
 } from "@mutualzz/validators";
-import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { and, asc, desc, eq, gt, lt } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 
@@ -219,7 +218,8 @@ async function loadReportContent(
         };
       }
 
-      return { type: "space", data: { space } };
+      const [countedSpace] = await attachMemberCounts([space]);
+      return { type: "space", data: { space: countedSpace } };
     }
   }
 }
@@ -258,55 +258,6 @@ async function logReportView(
     targetId: getAuditTargetId(content),
     action: "report.view" satisfies StaffActionType,
     reason: `Report ${reportId}`,
-  });
-}
-
-async function deleteReportedSpace(
-  space: { id: bigint; icon: string | null },
-  actorId: string,
-  reason: string,
-) {
-  await db.delete(spacesTable).where(eq(spacesTable.id, space.id)).execute();
-
-  const spaceId = space.id.toString();
-
-  void deleteCache("space", spaceId);
-  void deleteCache("spaceMembers", spaceId);
-  void invalidateCache("spaceHydrated", spaceId);
-
-  fireAndForget(
-    () =>
-      emitEvent({
-        event: "SpaceDelete",
-        space_id: spaceId,
-        data: { id: spaceId },
-      }),
-    { label: "event:SpaceDelete (staffReports.takedown)" },
-  );
-
-  if (space.icon) {
-    const isGif = space.icon.startsWith("a_");
-    const storedExt = isGif ? "gif" : "png";
-
-    fireAndForget(
-      async () => {
-        await s3Client.send(
-          new DeleteObjectCommand({
-            Bucket: bucketName,
-            Key: `icons/spaces/${spaceId}/${space.icon}.${storedExt}`,
-          }),
-        );
-      },
-      { label: "s3:delete-space-icon (staffReports.takedown)" },
-    );
-  }
-
-  await db.insert(staffActionsTable).values({
-    id: BigInt(Snowflake.generate()),
-    actorId: BigInt(actorId),
-    targetId: null,
-    action: "space.delete" satisfies StaffActionType,
-    reason,
   });
 }
 
@@ -425,6 +376,7 @@ export default class StaffReportsController {
         actor.id,
         takedownReason,
       );
+      void VoiceRemote.scheduleVoiceRecheck(report.targetId.toString());
 
       await db
         .update(reportsTable)
@@ -607,7 +559,7 @@ export default class StaffReportsController {
           contentAuthorId = space.ownerId;
           contentRemoved = true;
 
-          await deleteReportedSpace(space, actor.id, takedownReason);
+          await deleteSpaceAsStaff(space, actor.id, takedownReason);
         }
       }
 

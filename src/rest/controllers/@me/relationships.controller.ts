@@ -15,7 +15,7 @@ import {
   Snowflake,
 } from "@mutualzz/util";
 import { db, relationshipsTable } from "@mutualzz/database";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { validateRelationshipRequest } from "@mutualzz/validators";
 
 export default class RelationshipsController {
@@ -399,14 +399,16 @@ export default class RelationshipsController {
         .delete(relationshipsTable)
         .where(eq(relationshipsTable.id, myRow.id));
 
-      await db
+      const removedTheirs = await db
         .delete(relationshipsTable)
         .where(
           and(
             eq(relationshipsTable.userId, BigInt(targetUser.id)),
             eq(relationshipsTable.otherUserId, BigInt(user.id)),
+            ne(relationshipsTable.type, RelationshipType.Blocked),
           ),
-        );
+        )
+        .returning({ id: relationshipsTable.id });
 
       res.status(HttpStatusCode.Success).json({ success: true });
 
@@ -420,15 +422,19 @@ export default class RelationshipsController {
               data: { userId: user.id, otherUserId: targetUser.id },
             }),
         },
-        {
-          label: "event:RelationshipDelete:other",
-          run: () =>
-            emitEvent({
-              event: "RelationshipDelete",
-              user_id: targetUser.id,
-              data: { userId: targetUser.id, otherUserId: user.id },
-            }),
-        },
+        ...(removedTheirs.length > 0
+          ? [
+              {
+                label: "event:RelationshipDelete:other",
+                run: () =>
+                  emitEvent({
+                    event: "RelationshipDelete",
+                    user_id: targetUser.id,
+                    data: { userId: targetUser.id, otherUserId: user.id },
+                  }),
+              },
+            ]
+          : []),
       ]);
     } catch (err) {
       next(err);
@@ -464,14 +470,16 @@ export default class RelationshipsController {
           ),
         );
 
-      await db
+      const removedTheirs = await db
         .delete(relationshipsTable)
         .where(
           and(
             eq(relationshipsTable.userId, BigInt(targetUser.id)),
             eq(relationshipsTable.otherUserId, BigInt(user.id)),
+            ne(relationshipsTable.type, RelationshipType.Blocked),
           ),
-        );
+        )
+        .returning({ id: relationshipsTable.id });
 
       const created = await execNormalized<APIRelationship | null>(
         db
@@ -504,6 +512,19 @@ export default class RelationshipsController {
               data: created,
             }),
         },
+        ...(removedTheirs.length > 0
+          ? [
+              {
+                label: "event:RelationshipDelete:blocked",
+                run: () =>
+                  emitEvent({
+                    event: "RelationshipDelete",
+                    user_id: targetUser.id,
+                    data: { userId: targetUser.id, otherUserId: user.id },
+                  }),
+              },
+            ]
+          : []),
       ]);
     } catch (err) {
       next(err);

@@ -1,28 +1,43 @@
 import type { GatewayPayload } from "@mutualzz/types";
-import { JSONReplacer } from "../../util/JSON";
 import { redis } from "../../util/Redis";
-import { RESUME_WINDOW_MS } from "./Constants";
+import { jsonBody } from "../../util/SharedPayload";
+import { logger } from "../Logger";
+import { HEARTBEAT_INTERVAL, RESUME_WINDOW_MS } from "./Constants";
+import { clearHiddenChannels } from "./HiddenChannelStore";
 
 export interface BufferedDispatch {
     s: number;
     t: NonNullable<GatewayPayload["t"]>;
     d: unknown;
+    bufferedAt?: number;
 }
 
-const MAX_EVENTS_PER_SESSION = 2000;
+const MAX_EVENTS_PER_SESSION = 500;
+const MAX_EVENT_AGE_MS = RESUME_WINDOW_MS + HEARTBEAT_INTERVAL * 2;
 const BUFFER_TTL_SEC = Math.ceil(RESUME_WINDOW_MS / 1000);
 
+const WRITE_DELAY_MS = 25;
+const MAX_QUEUED_WRITES = 500;
+
 const localBuffers = new Map<string, BufferedDispatch[]>();
-const pendingWrites = new Map<string, Promise<void>>();
+
+let queuedWrites = new Map<string, (string | number)[]>();
+let queuedWriteCount = 0;
+let writeTimer: NodeJS.Timeout | null = null;
+let writeChain: Promise<void> = Promise.resolve();
 
 function bufferKey(sessionId: string) {
     return `gateway:resume:events:${sessionId}`;
 }
 
 function pruneLocal(events: BufferedDispatch[]) {
-    while (events.length > MAX_EVENTS_PER_SESSION) {
-        events.shift();
-    }
+    const oldestAllowed = Date.now() - MAX_EVENT_AGE_MS;
+    const firstFresh = events.findIndex(
+        (event) => (event.bufferedAt ?? 0) >= oldestAllowed,
+    );
+    const expired = firstFresh === -1 ? events.length : firstFresh;
+    const overflow = Math.max(0, events.length - MAX_EVENTS_PER_SESSION);
+    events.splice(0, Math.max(expired, overflow));
     return events;
 }
 
@@ -36,7 +51,7 @@ function parseEvent(raw: string): BufferedDispatch | null {
         ) {
             return null;
         }
-        return parsed;
+        return { ...parsed, bufferedAt: Date.now() };
     } catch {
         return null;
     }
@@ -58,28 +73,63 @@ function mergeEvents(
 
 function appendLocal(sessionId: string, event: BufferedDispatch) {
     const existing = localBuffers.get(sessionId) ?? [];
-    if (existing.some((entry) => entry.s === event.s)) {
-        localBuffers.set(sessionId, existing);
-        return;
-    }
-    existing.push(event);
-    pruneLocal(existing);
     localBuffers.set(sessionId, existing);
+
+    const newestSeq = existing.at(-1)?.s;
+    if (
+        newestSeq != null &&
+        event.s <= newestSeq &&
+        existing.some((entry) => entry.s === event.s)
+    )
+        return false;
+
+    existing.push({ ...event, bufferedAt: Date.now() });
+    pruneLocal(existing);
+    return true;
 }
 
-async function persistToRedis(sessionId: string, event: BufferedDispatch) {
-    const key = bufferKey(sessionId);
-    const payload = JSON.stringify(
-        { s: event.s, t: event.t, d: event.d },
-        JSONReplacer,
-    );
-
+async function writeBatch(writes: Map<string, (string | number)[]>) {
     const pipeline = redis.pipeline();
-    pipeline.zremrangebyscore(key, event.s, event.s);
-    pipeline.zadd(key, event.s, payload);
-    pipeline.zremrangebyrank(key, 0, -(MAX_EVENTS_PER_SESSION + 1));
-    pipeline.expire(key, BUFFER_TTL_SEC);
+    for (const [sessionId, entries] of writes) {
+        const key = bufferKey(sessionId);
+        pipeline.zadd(key, ...entries);
+        pipeline.zremrangebyrank(key, 0, -(MAX_EVENTS_PER_SESSION + 1));
+        pipeline.expire(key, BUFFER_TTL_SEC);
+    }
     await pipeline.exec();
+}
+
+function flushWrites() {
+    if (writeTimer) clearTimeout(writeTimer);
+    writeTimer = null;
+    if (queuedWrites.size === 0) return writeChain;
+
+    const writes = queuedWrites;
+    queuedWrites = new Map();
+    queuedWriteCount = 0;
+
+    writeChain = writeChain
+        .then(() => writeBatch(writes))
+        .catch((error: unknown) => {
+            logger.error("Failed to save resume events", error);
+        });
+    return writeChain;
+}
+
+function queueWrite(sessionId: string, event: BufferedDispatch) {
+    const entries = queuedWrites.get(sessionId) ?? [];
+    entries.push(
+        event.s,
+        `{"s":${event.s},"t":${JSON.stringify(event.t)},"d":${jsonBody(event.d)}}`,
+    );
+    queuedWrites.set(sessionId, entries);
+    queuedWriteCount++;
+
+    if (queuedWriteCount >= MAX_QUEUED_WRITES) void flushWrites();
+    else
+        writeTimer ??= setTimeout(() => {
+            void flushWrites();
+        }, WRITE_DELAY_MS);
 }
 
 async function loadFromRedis(sessionId: string): Promise<BufferedDispatch[]> {
@@ -92,22 +142,14 @@ async function loadFromRedis(sessionId: string): Promise<BufferedDispatch[]> {
     return events.sort((a, b) => a.s - b.s);
 }
 
-function trackWrite(sessionId: string, write: Promise<void>) {
-    const next = (pendingWrites.get(sessionId) ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(() => write);
-    pendingWrites.set(sessionId, next);
-    void next.finally(() => {
-        if (pendingWrites.get(sessionId) === next) {
-            pendingWrites.delete(sessionId);
-        }
-    });
-}
-
 export async function flushSessionBufferWrites(sessionId: string) {
     if (!sessionId) return;
-    const pending = pendingWrites.get(sessionId);
-    if (pending) await pending.catch(() => undefined);
+    if (queuedWrites.has(sessionId)) flushWrites();
+    await writeChain;
+}
+
+export async function flushAllSessionBufferWrites() {
+    await flushWrites();
 }
 
 async function getBuffer(sessionId: string): Promise<BufferedDispatch[]> {
@@ -128,19 +170,12 @@ async function getBuffer(sessionId: string): Promise<BufferedDispatch[]> {
     return merged;
 }
 
-export async function appendSessionDispatch(
+export function appendSessionDispatch(
     sessionId: string,
     event: BufferedDispatch,
 ) {
     if (!sessionId) return;
-
-    appendLocal(sessionId, event);
-    const write = persistToRedis(sessionId, event).then(
-        () => undefined,
-        () => undefined,
-    );
-    trackWrite(sessionId, write);
-    await write;
+    if (appendLocal(sessionId, event)) queueWrite(sessionId, event);
 }
 
 export async function getDispatchesSince(
@@ -163,9 +198,9 @@ export async function clearSessionBuffer(sessionId: string) {
     if (!sessionId) return;
     await flushSessionBufferWrites(sessionId);
     localBuffers.delete(sessionId);
-    pendingWrites.delete(sessionId);
     try {
         await redis.del(bufferKey(sessionId));
+        await clearHiddenChannels(sessionId);
     } catch {
         // ignore
     }
@@ -211,7 +246,7 @@ export function bufferDispatchFromPayload(
 ) {
     if (data.op !== "Dispatch" || data.s == null || !data.t) return;
 
-    void appendSessionDispatch(sessionId, {
+    appendSessionDispatch(sessionId, {
         s: data.s,
         t: data.t,
         d: data.d,

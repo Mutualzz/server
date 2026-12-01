@@ -8,24 +8,17 @@ export function parseNegotiationParams(url: string): {
     encoding: Encoding;
     compress: Compression;
 } {
-    let u: URL;
-    try {
-        u = new URL(url);
-    } catch {
-        u = new URL(
-            url,
-            process.env.NODE_ENV === "development"
-                ? "ws://localhost:4000"
-                : "wss://gateway.mutualzz.com",
-        );
-    }
-    const enc = (u.searchParams.get("encoding") ?? "json") as Encoding;
-    const cmp = (u.searchParams.get("compress") ??
+    const queryStart = url.indexOf("?");
+    const searchParams = new URLSearchParams(
+        queryStart === -1 ? "" : url.slice(queryStart + 1),
+    );
+    const encoding = (searchParams.get("encoding") ?? "json") as Encoding;
+    const compress = (searchParams.get("compress") ??
         "zlib-stream") as Compression;
 
     return {
-        encoding: ALLOWED_ENCODINGS.has(enc) ? enc : "json",
+        encoding: ALLOWED_ENCODINGS.has(encoding) ? encoding : "json",
         // default to zlib-stream if not chosen
-        compress: ALLOWED_COMPRESSIONS.has(cmp) ? cmp : "none",
+        compress: ALLOWED_COMPRESSIONS.has(compress) ? compress : "none",
     };
 }

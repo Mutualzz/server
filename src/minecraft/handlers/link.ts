@@ -3,16 +3,28 @@ import {
   minecraftLinkCodesTable,
   minecraftLinksTable,
 } from "@mutualzz/database";
-import { Snowflake } from "@mutualzz/util";
+import { redis, Snowflake } from "@mutualzz/util";
 import { minecraftLinkData } from "@mutualzz/validators";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { publishBridgeEvent } from "../BridgeBus";
-import { ensureMember } from "../BridgeMembers";
+import { ensureMember, userCanAccessBridgeById } from "../BridgeMembers";
 import { emitMinecraftLinkUpdate } from "../linkEvents";
 import { sendToSocket, type MinecraftSession } from "../SessionRegistry";
 import { generateLinkCode } from "../tokens";
 import type { MinecraftPayload } from "../types";
-import { findLinkByUuid, parseData } from "./shared";
+import { findLinkByUuid, isPlayerOnSession, parseData } from "./shared";
+
+const MAX_FAILED_LINK_CODES = 20;
+const FAILED_LINK_CODES_WINDOW_SECONDS = 10 * 60;
+
+const failedLinkCodesKey = (bridgeId: string) =>
+  `minecraft:linkFailures:${bridgeId}`;
+
+const recordFailedLinkCode = async (bridgeId: string) => {
+  const key = failedLinkCodesKey(bridgeId);
+  const failures = await redis.incr(key);
+  if (failures === 1) await redis.expire(key, FAILED_LINK_CODES_WINDOW_SECONDS);
+};
 
 export const handleLink = async (
   session: MinecraftSession,
@@ -23,6 +35,18 @@ export const handleLink = async (
 
   const { uuid, name } = link;
   const code = link.code || null;
+
+  const fail = (message: string) =>
+    sendToSocket(session.socket, {
+      op: "dispatch",
+      t: "LINK_RESULT",
+      d: { ok: false, message },
+    });
+
+  if (!isPlayerOnSession(session, uuid)) {
+    fail("You need to be online on this server");
+    return;
+  }
 
   const existing = await findLinkByUuid(uuid);
   if (existing) {
@@ -41,6 +65,14 @@ export const handleLink = async (
   }
 
   if (code) {
+    const failures = Number(
+      (await redis.get(failedLinkCodesKey(session.bridgeId))) ?? 0,
+    );
+    if (failures >= MAX_FAILED_LINK_CODES) {
+      fail("Too many invalid codes, try again later");
+      return;
+    }
+
     const row = await db.query.minecraftLinkCodesTable.findFirst({
       where: eq(minecraftLinkCodesTable.code, code),
     });
@@ -49,13 +81,39 @@ export const handleLink = async (
       !row ||
       row.usedAt ||
       row.expiresAt.getTime() < Date.now() ||
-      !row.userId
+      !row.userId ||
+      !(await userCanAccessBridgeById(row.userId, session.bridgeId))
     ) {
-      sendToSocket(session.socket, {
-        op: "dispatch",
-        t: "LINK_RESULT",
-        d: { ok: false, message: "Invalid or expired code" },
-      });
+      await recordFailedLinkCode(session.bridgeId);
+      fail("Invalid or expired code");
+      return;
+    }
+
+    const userLink = await db.query.minecraftLinksTable.findFirst({
+      columns: { id: true },
+      where: eq(minecraftLinksTable.userId, row.userId),
+    });
+    if (userLink) {
+      fail("That Mutualzz account is already linked");
+      return;
+    }
+
+    const claimed = await db
+      .update(minecraftLinkCodesTable)
+      .set({
+        usedAt: new Date(),
+        minecraftUuid: uuid,
+        minecraftName: name,
+      })
+      .where(
+        and(
+          eq(minecraftLinkCodesTable.id, row.id),
+          isNull(minecraftLinkCodesTable.usedAt),
+        ),
+      )
+      .returning({ id: minecraftLinkCodesTable.id });
+    if (claimed.length === 0) {
+      fail("Invalid or expired code");
       return;
     }
 
@@ -66,15 +124,6 @@ export const handleLink = async (
       minecraftName: name,
       discordId: row.discordId,
     });
-
-    await db
-      .update(minecraftLinkCodesTable)
-      .set({
-        usedAt: new Date(),
-        minecraftUuid: uuid,
-        minecraftName: name,
-      })
-      .where(eq(minecraftLinkCodesTable.id, row.id));
 
     const result = {
       ok: true,

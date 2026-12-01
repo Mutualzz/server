@@ -1,6 +1,12 @@
 import { relations } from "drizzle-orm";
-import { bigint, pgTable, primaryKey, timestamp } from "drizzle-orm/pg-core";
-import { messagesTable } from "./Message";
+import {
+  bigint,
+  index,
+  pgTable,
+  primaryKey,
+  timestamp,
+} from "drizzle-orm/pg-core";
+import { messagesTable } from "./message";
 import { usersTable } from "./users/User";
 
 export const mentionDismissalsTable = pgTable(
@@ -16,7 +22,10 @@ export const mentionDismissalsTable = pgTable(
       .defaultNow()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.messageId] })],
+  (table) => [
+    primaryKey({ columns: [table.userId, table.messageId] }),
+    index("mention_dismissals_message_id_idx").on(table.messageId),
+  ],
 );
 
 export const mentionDismissalRelations = relations(

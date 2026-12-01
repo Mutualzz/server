@@ -7,6 +7,7 @@ import MessagesController from "@mutualzz/rest/controllers/messages.controller.t
 import SpacesController from "@mutualzz/rest/controllers/spaces/index.controller.ts";
 import SpaceNotificationSettingsController from "@mutualzz/rest/controllers/spaces/notificationSettings.controller.ts";
 import MembersController from "@mutualzz/rest/controllers/spaces/members.controller.ts";
+import SpaceProfileController from "@mutualzz/rest/controllers/@me/spaceProfile.controller.ts";
 import RolesController from "@mutualzz/rest/controllers/spaces/roles.controllers.ts";
 import SpaceThemesController from "@mutualzz/rest/controllers/spaces/themes.controller.ts";
 import { createLimiter, createRouter } from "@mutualzz/util";
@@ -94,6 +95,11 @@ router.get(
   createLimiter(60_000, 60),
   MembersController.getOne,
 );
+router.get(
+  "/:spaceId/members/:userId/profile",
+  createLimiter(60_000, 60),
+  SpaceProfileController.getForMember,
+);
 router.put(
   "/:spaceId/members",
   createLimiter(60_000, 30),
@@ -176,6 +182,16 @@ router.get(
   "/:spaceId/roles",
   createLimiter(60_000, 60),
   RolesController.getAll,
+);
+router.get(
+  "/:spaceId/roles/member-counts",
+  createLimiter(60_000, 60),
+  RolesController.getMemberCounts,
+);
+router.get(
+  "/:spaceId/roles/:roleId/members",
+  createLimiter(60_000, 180),
+  RolesController.getMembers,
 );
 router.get(
   "/:spaceId/roles/:roleId",

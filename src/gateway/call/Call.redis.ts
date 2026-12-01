@@ -1,5 +1,7 @@
 import { type APICall, type Snowflake } from "@mutualzz/types";
 import { redis } from "@mutualzz/util";
+import { randomUUID } from "crypto";
+import { setTimeout as delay } from "timers/promises";
 
 const CALL_TTL_SECONDS = 24 * 60 * 60;
 const CALL_CANCEL_INTENT_TTL_SECONDS = 60;
@@ -7,7 +9,15 @@ const CALL_ACTIVE_SET = "call:active";
 const CALL_SWEEP_LOCK_KEY = "call:sweeper:lock";
 const CALL_SWEEP_LOCK_TTL_MS = 15_000;
 const CALL_SWEEP_EVERY_MS = 5_000;
-const CALL_END_LOCK_TTL_MS = 30_000;
+const CALL_LOCK_TTL_MS = 5_000;
+const CALL_LOCK_WAIT_MS = 8_000;
+const CALL_LOCK_RETRY_MS = 25;
+const RELEASE_LOCK_SCRIPT = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
 
 function callKey(callId: Snowflake) {
   return `call:${callId}`;
@@ -17,8 +27,8 @@ function channelCallKey(channelId: Snowflake) {
   return `call:channel:${channelId}`;
 }
 
-function ringingKey(userId: Snowflake) {
-  return `call:ringing:${userId}`;
+function lockKey(callId: Snowflake) {
+  return `call:lock:${callId}`;
 }
 
 function cancelIntentKey(channelId: Snowflake) {
@@ -90,22 +100,10 @@ export class CallRedis {
       .sadd(CALL_ACTIVE_SET, call.id)
       .exec();
 
-    if (!call.silent) {
-      const multi = redis.multi();
-      for (const userId of call.ringing) {
-        multi.sadd(ringingKey(userId), call.id);
-        multi.expire(ringingKey(userId), CALL_TTL_SECONDS);
-      }
-      await multi.exec();
-    }
-
     return true;
   }
 
   static async save(call: APICall) {
-    const ended = await redis.get(`call:end:${call.id}`);
-    if (ended) return false;
-
     const currentId = await redis.get(channelCallKey(call.channelId));
     if (String(currentId) !== String(call.id)) return false;
 
@@ -118,29 +116,7 @@ export class CallRedis {
     return true;
   }
 
-  static async removeFromRinging(callId: Snowflake, userId: Snowflake) {
-    await redis.srem(ringingKey(userId), callId);
-  }
-
-  static async addToRinging(callId: Snowflake, userId: Snowflake) {
-    await redis
-      .multi()
-      .sadd(ringingKey(userId), callId)
-      .expire(ringingKey(userId), CALL_TTL_SECONDS)
-      .exec();
-  }
-
-  static async clearRinging(call: APICall) {
-    if (!call.ringing.length) return;
-    const multi = redis.multi();
-    for (const userId of call.ringing) {
-      multi.srem(ringingKey(userId), call.id);
-    }
-    await multi.exec();
-  }
-
   static async delete(call: APICall) {
-    await this.clearRinging(call);
     await redis
       .multi()
       .del(callKey(call.id))
@@ -160,19 +136,27 @@ export class CallRedis {
     return result === "OK";
   }
 
-  static async claimEnd(callId: Snowflake) {
-    const result = await redis.set(
-      `call:end:${callId}`,
-      "1",
-      "PX",
-      CALL_END_LOCK_TTL_MS,
-      "NX",
-    );
-    return result === "OK";
-  }
+  static async withLock<Result>(
+    callId: Snowflake,
+    task: () => Promise<Result>,
+  ): Promise<Result> {
+    const key = lockKey(callId);
+    const token = randomUUID();
+    const deadline = Date.now() + CALL_LOCK_WAIT_MS;
 
-  static async releaseEndClaim(callId: Snowflake) {
-    await redis.del(`call:end:${callId}`);
+    while (
+      (await redis.set(key, token, "PX", CALL_LOCK_TTL_MS, "NX")) !== "OK"
+    ) {
+      if (Date.now() >= deadline)
+        throw new Error(`Timed out waiting for the lock of call ${callId}`);
+      await delay(CALL_LOCK_RETRY_MS);
+    }
+
+    try {
+      return await task();
+    } finally {
+      await redis.eval(RELEASE_LOCK_SCRIPT, 1, key, token);
+    }
   }
 
   static async setCancelIntent(channelId: Snowflake, userId: Snowflake) {

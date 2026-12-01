@@ -12,6 +12,7 @@ import type { NextFunction, Request, Response } from "express";
 import sharp, { type FormatEnum } from "sharp";
 import { MIME_TYPES } from "../Constants";
 import { contentEtag, normalizeFormat } from "../utils";
+import { limitRender, resizeSquare } from "../utils/render";
 
 export async function findApplicationIconHash(applicationId: string) {
   if (!/^\d{1,19}$/.test(applicationId)) return undefined;
@@ -26,6 +27,7 @@ export async function findApplicationIconHash(applicationId: string) {
 }
 
 export async function renderApplicationIcon(
+  req: Request,
   applicationId: string,
   hash: string,
   format?: string,
@@ -55,10 +57,12 @@ export async function renderApplicationIcon(
   const outputFormat = targetFormat === "gif" ? "png" : targetFormat;
 
   let image = sharp(source);
-  if (size) image = image.resize({ width: size, height: size, fit: "cover" });
+  if (size) image = await resizeSquare(image, source, size);
   image = image.toFormat(outputFormat as keyof FormatEnum);
 
-  const buffer = await image.toBuffer();
+  const buffer = await limitRender(req, { source, size }, () =>
+    image.toBuffer(),
+  );
   appIconCache.set(cacheKey, buffer);
 
   return { buffer, format: outputFormat };
@@ -88,6 +92,7 @@ export default class ApplicationsController {
       const { format, size } = applicationsGetIconQuery.parse(req.query);
 
       const result = await renderApplicationIcon(
+        req,
         applicationId,
         icon,
         format,

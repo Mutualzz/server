@@ -1,5 +1,10 @@
 import { invalidateCache } from "@mutualzz/cache";
-import { db, postCommentsTable, postsTable } from "@mutualzz/database";
+import {
+  db,
+  postCommentsTable,
+  postsTable,
+  toPublicUser,
+} from "@mutualzz/database";
 import {
   type APIPost,
   type APIPostComment,
@@ -30,6 +35,7 @@ import {
   validatePostParams,
 } from "@mutualzz/validators";
 import { and, asc, desc, eq, gte, lt } from "drizzle-orm";
+import { assertPostPublished } from "@mutualzz/util/postVisibility";
 import type { NextFunction, Request, Response } from "express";
 
 export default class PostCommentsController {
@@ -50,6 +56,7 @@ export default class PostCommentsController {
       if (!post)
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
+      assertPostPublished(post, user.id);
       await assertNotBlocked(user.id, post.authorId.toString(), "Post not found");
 
       const {
@@ -122,7 +129,7 @@ export default class PostCommentsController {
 
       const comment: APIPostComment = {
         ...newComment,
-        author: user,
+        author: toPublicUser(user),
         expressions: await resolveExpressions(
           newComment.content,
           newComment.expressionIds,
@@ -174,6 +181,8 @@ export default class PostCommentsController {
 
       if (!post)
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
+
+      assertPostPublished(post, user.id);
 
       if (
         BigInt(post.authorId) !== BigInt(user.id) &&

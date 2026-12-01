@@ -1,0 +1,30 @@
+x-server: &server
+  build:
+    context: ../..
+    dockerfile: apps/server/Dockerfile
+  image: mutualzz-server
+  env_file: .env
+  restart: unless-stopped
+
+services:
+  rest:
+    <<: *server
+    environment:
+      SERVICES: rest
+
+  realtime:
+    <<: *server
+    environment:
+      SERVICES: realtime
+
+  cdn:
+    <<: *server
+    environment:
+      SERVICES: cdn
+      DATABASE_POOL_SIZE: 5
+
+  bot:
+    <<: *server
+    environment:
+      SERVICES: bot
+      DATABASE_POOL_SIZE: 5

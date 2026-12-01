@@ -1,44 +1,57 @@
+import { stripMarkdown } from "@mutualzz/validators";
 import { resolveEmojiShortcodes } from "./pushNotificationEmojis.js";
-
-const SPOILER_REPLACEMENT = "******";
 
 const customEmojiRegex = /<a?:([^:>]+):\d+>/g;
 const mentionUserRegex = /<@!?(\d+)>/g;
 const mentionRoleRegex = /<@&(\d+)>/g;
-const spoilerRegex = /\|\|([^|]+?)\|\|/g;
-const codeBlockRegex = /```[\s\S]*?```/g;
-const inlineCodeRegex = /`([^`]+)`/g;
-const markdownLinkRegex = /\[([^\]]+)\]\(([^)]+)\)/g;
-const boldRegex = /\*\*([^*]+?)\*\*/g;
-const underlineRegex = /__([^_]+?)__/g;
-const italicAsteriskRegex = /(?<!\*)\*([^*]+?)\*(?!\*)/g;
-const italicUnderscoreRegex = /(?<!_)_([^_]+?)_(?!_)/g;
-const strikethroughRegex = /~~([^~]+?)~~/g;
+const channelLinkRegex = /<#\d+>/g;
+const timestampRegex = /<t:(-?\d{1,13})(?::([tTdDfFR]))?>/g;
 const unicodeEmojiBetweenColonsRegex =
   // eslint-disable-next-line no-misleading-character-class
   /:([\p{Extended_Pictographic}\u200d\ufe0f]+):/gu;
 
-function stripFormattingMarkers(text: string): string {
-  const stripped = text
-    .replace(codeBlockRegex, (match) =>
-      match.replace(/^```[^\n]*\n?/, "").replace(/```$/, ""),
-    )
-    .replace(inlineCodeRegex, "$1")
-    .replace(spoilerRegex, SPOILER_REPLACEMENT)
-    .replace(customEmojiRegex, ":$1:")
-    .replace(mentionUserRegex, "@user")
-    .replace(mentionRoleRegex, "@role")
-    .replace(markdownLinkRegex, "$1")
-    .replace(boldRegex, "$1")
-    .replace(underlineRegex, "$1")
-    .replace(strikethroughRegex, "$1")
-    .replace(italicAsteriskRegex, "$1")
-    .replace(italicUnderscoreRegex, "$1")
-    .replace(unicodeEmojiBetweenColonsRegex, "$1")
-    .replace(/@everyone/g, "@everyone")
-    .replace(/@here/g, "@here");
+const TIMESTAMP_FORMATS: Record<string, Intl.DateTimeFormatOptions> = {
+  t: { timeStyle: "short" },
+  T: { timeStyle: "medium" },
+  d: { dateStyle: "short" },
+  D: { dateStyle: "long" },
+  f: { dateStyle: "long", timeStyle: "short" },
+  F: { dateStyle: "full", timeStyle: "short" },
+  R: { dateStyle: "long", timeStyle: "short" },
+};
+const MAX_TIMESTAMP_SECONDS = 8_640_000_000_000;
 
-  return resolveEmojiShortcodes(stripped).replace(/\s+/g, " ").trim();
+function formatTimestamp(raw: string, rawSeconds: string, style = "f") {
+  const seconds = Number(rawSeconds);
+  if (Math.abs(seconds) > MAX_TIMESTAMP_SECONDS) return raw;
+
+  const options = TIMESTAMP_FORMATS[style];
+  const formatted = new Intl.DateTimeFormat("en", {
+    ...options,
+    timeZone: "UTC",
+  }).format(seconds * 1000);
+
+  return options.timeStyle ? `${formatted} UTC` : formatted;
+}
+
+function stripFormattingMarkers(text: string): string {
+  const stripped = stripMarkdown(text, (content, protect) =>
+    resolveEmojiShortcodes(
+      content
+        .replace(mentionUserRegex, "@user")
+        .replace(mentionRoleRegex, "@role")
+        .replace(channelLinkRegex, "#channel")
+        .replace(
+          timestampRegex,
+          (raw: string, rawSeconds: string, style?: string) =>
+            protect(formatTimestamp(raw, rawSeconds, style)),
+        )
+        .replace(customEmojiRegex, ":$1:")
+        .replace(unicodeEmojiBetweenColonsRegex, "$1"),
+    ),
+  );
+
+  return stripped.replace(/\s+/g, " ").trim();
 }
 
 export function formatPushNotificationBody(

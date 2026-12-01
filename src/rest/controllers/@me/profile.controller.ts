@@ -79,12 +79,12 @@ const FONT_CONTENT_TYPES: Record<"woff2" | "woff" | "ttf" | "otf", string> = {
 
 const toAPIUserProfile = mapUserProfileRow;
 
-const PROFILE_VERSION_LIMIT = 10;
+export const PROFILE_VERSION_LIMIT = 10;
 
 const isBlockOnlyMe = (block: APIProfileBlock) =>
   !!block.hidden || block.visibility === "nobody";
 
-const filterBlocksForViewer = async (
+export const filterBlocksForViewer = async (
   blocks: APIProfileBlock[],
   ownerId: string,
   viewerId: string | undefined,
@@ -193,7 +193,7 @@ const emptyProfile = (
 
 const isConfigured = isProfileConfigured;
 
-const resolveProfileMusic = async (input: {
+export const resolveProfileMusic = async (input: {
   profileMusicUrl?: string | null;
   profileMusicTrackId?: string | null;
   profileMusicTrackSource?: "itunes" | null;

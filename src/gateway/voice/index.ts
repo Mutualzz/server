@@ -4,3 +4,4 @@ export * from "./VoiceState.service.ts";
 export * from "./VoiceState.sweeper.ts";
 export * from "./VoiceState.util.ts";
 export * from "./VoiceState.types.ts";
+export * from "./VoiceRecheck.ts";

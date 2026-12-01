@@ -19,7 +19,7 @@ export async function onVoiceStateUpdate(
     const body = parsed.data;
     const channelId = body.channelId ?? null;
     const spaceId = body.spaceId ?? null;
-    const client = body.client;
+    const client = body.client === "minecraft" ? undefined : body.client;
 
     // leave
     if (!channelId) {
@@ -40,6 +40,8 @@ export async function onVoiceStateUpdate(
         channelId,
         selfMute: body.selfMute === true,
         selfDeaf: body.selfDeaf === true,
+        selfVideo: body.selfVideo === true,
+        selfStream: body.selfStream === true,
         refreshRtc: body.refreshRtc === true,
         client,
     });

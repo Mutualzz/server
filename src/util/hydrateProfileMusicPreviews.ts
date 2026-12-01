@@ -3,6 +3,7 @@ import type {
   APIProfileBlock,
   APIProfileMusic,
   APIProfileMusicSearchTrack,
+  APISpaceMemberProfile,
   APIUserProfile,
 } from "@mutualzz/types";
 import { lookupItunesTrack } from "./itunesMusic";
@@ -86,5 +87,22 @@ export const hydrateUserProfileMusicPreviews = async (
     profileMusic: profileMusic ?? null,
     blocks,
     mobileBlocks,
+  };
+};
+
+export const hydrateSpaceProfileMusicPreviews = async (
+  profile: APISpaceMemberProfile,
+): Promise<APISpaceMemberProfile> => {
+  const [profileMusic, blocks] = await Promise.all([
+    hydrateProfileMusic(profile.profileMusic),
+    profile.blocks
+      ? Promise.all(profile.blocks.map((block) => hydrateMusicBlock(block)))
+      : null,
+  ]);
+
+  return {
+    ...profile,
+    profileMusic: profileMusic ?? null,
+    blocks,
   };
 };

@@ -17,3 +17,8 @@ export * from "./serverNames";
 export * from "./Moderation";
 export * from "./Bans";
 export * from "./InventoryEdits";
+export * from "./setupCodes";
+export * from "./BridgeServers";
+export * from "./ServerSettings";
+export * from "./VoiceRooms";
+export * from "./Remote";

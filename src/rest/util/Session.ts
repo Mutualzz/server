@@ -2,6 +2,8 @@ import type { RESTSession } from "@mutualzz/types";
 import {
   base64UrlDecode,
   base64UrlEncode,
+  emitEvent,
+  fireAndForget,
   redis,
   Snowflake,
 } from "@mutualzz/util";
@@ -188,16 +190,27 @@ export const verifySessionToken = async (token: string) => {
   return session;
 };
 
-export const revokeSession = async (token: string) => {
+export const revokeSession = async (token: string, closeSockets = true) => {
   const raw = await redis.get(`rest:sessions:${token}`);
   if (!raw) return false;
 
-  const { userId } = JSON.parse(raw);
+  const { userId, sessionId } = JSON.parse(raw) as RESTSession;
 
   await redis.del(`rest:sessions:${token}`);
   await redis.srem(`users:${userId}:sessions`, token);
 
   sessionLRU.delete(token);
+
+  if (closeSockets && sessionId)
+    fireAndForget(
+      () =>
+        emitEvent({
+          event: "UserForceLogout",
+          user_id: userId,
+          data: { sessionIds: [sessionId] },
+        }),
+      { label: "event:UserForceLogout (revokeSession)" },
+    );
 
   return true;
 };

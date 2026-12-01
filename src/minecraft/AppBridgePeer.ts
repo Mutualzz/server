@@ -6,7 +6,8 @@ import {
 } from "@mutualzz/database";
 import { Logger } from "@mutualzz/logger";
 import { emitEvent, fireAndForget, Snowflake } from "@mutualzz/util";
-import { eq, inArray } from "drizzle-orm";
+import { remoteVoid } from "@mutualzz/util/Services.ts";
+import { and, eq, isNull } from "drizzle-orm";
 import { subscribeBridge } from "./BridgeBus";
 import type { MinecraftAdvancementDetails } from "@mutualzz/validators";
 import type { BridgeEvent, BridgeSource, PersistedBridgeEvent } from "./types";
@@ -71,7 +72,8 @@ type GatewayBridgeEventName =
   | "BridgePresence"
   | "BridgeGameEvent"
   | "BridgeServerStatus"
-  | "BridgeUpdate";
+  | "BridgeUpdate"
+  | "BridgeServersUpdate";
 
 const GATEWAY_EVENT_BY_TYPE = {
   JOIN: "BridgeJoin",
@@ -91,10 +93,11 @@ const gatewayBase = (event: PersistedBridgeEvent) => ({
   at: new Date().toISOString(),
 });
 
-export class AppBridgePeer {
+class LocalBridgePeer {
   private static unsubscribers = new Map<string, () => void>();
-  /** bridgeId → Mutualzz user ids that should receive live events */
-  private static recipientsByBridge = new Map<string, Set<string>>();
+  /** bridgeId → bridge members who are not members of the bridge's space */
+  private static outsidersByBridge = new Map<string, Set<string>>();
+  private static spaceIdByBridge = new Map<string, string>();
   private static refreshTimer: ReturnType<typeof setInterval> | null = null;
   private static started = false;
 
@@ -113,21 +116,22 @@ export class AppBridgePeer {
     this.refreshTimer = null;
     for (const unsub of this.unsubscribers.values()) unsub();
     this.unsubscribers.clear();
-    this.recipientsByBridge.clear();
+    this.outsidersByBridge.clear();
+    this.spaceIdByBridge.clear();
     this.started = false;
   }
 
-  static addRecipient(bridgeId: string, userId: string) {
-    const set = this.recipientsByBridge.get(bridgeId) ?? new Set<string>();
-    set.add(userId);
-    this.recipientsByBridge.set(bridgeId, set);
+  static addOutsider(bridgeId: string, userId: string) {
+    const outsiders = this.outsidersByBridge.get(bridgeId) ?? new Set<string>();
+    outsiders.add(userId);
+    this.outsidersByBridge.set(bridgeId, outsiders);
   }
 
-  static removeRecipient(bridgeId: string, userId: string) {
-    const set = this.recipientsByBridge.get(bridgeId);
-    if (!set) return;
-    set.delete(userId);
-    if (set.size === 0) this.recipientsByBridge.delete(bridgeId);
+  static removeOutsider(bridgeId: string, userId: string) {
+    const outsiders = this.outsidersByBridge.get(bridgeId);
+    if (!outsiders) return;
+    outsiders.delete(userId);
+    if (outsiders.size === 0) this.outsidersByBridge.delete(bridgeId);
   }
 
   static emitBridgeUpdate(
@@ -137,63 +141,69 @@ export class AppBridgePeer {
     this.emitToRecipients(bridgeId, "BridgeUpdate", data);
   }
 
-  static async reloadBridges() {
-    const rows = await db.query.bridgesTable.findMany({
-      where: eq(bridgesTable.status, 0),
+  static emitBridgeServersUpdate(
+    bridgeId: string,
+    changed: {
+      pairedServerId?: string;
+      bans?: boolean;
+      members?: boolean;
+      inventories?: boolean;
+      created?: boolean;
+      deleted?: boolean;
+    } = {},
+  ) {
+    const spaceId = this.spaceIdByBridge.get(bridgeId);
+    if (!spaceId) return;
+    this.emitToRecipients(bridgeId, "BridgeServersUpdate", {
+      bridgeId,
+      spaceId,
+      ...changed,
     });
+  }
 
-    const bridgeIds = rows.map((r) => r.id);
-    const spaceIds = [...new Set(rows.map((r) => r.spaceId))];
+  static async reloadBridges() {
+    const rows = await db.query.bridgesTable.findMany();
+    const activeBridgeIds = new Set(
+      rows.filter((row) => row.status === 0).map((row) => row.id.toString()),
+    );
 
-    const [memberRows, spaceMemberRows] = await Promise.all([
-      bridgeIds.length === 0
-        ? Promise.resolve([])
-        : db.query.bridgeMembersTable.findMany({
-            where: inArray(bridgeMembersTable.bridgeId, bridgeIds),
-          }),
-      spaceIds.length === 0
-        ? Promise.resolve([])
-        : db.query.spaceMembersTable.findMany({
-            where: inArray(spaceMembersTable.spaceId, spaceIds),
-          }),
-    ]);
+    const outsiderRows = await db
+      .select({
+        bridgeId: bridgeMembersTable.bridgeId,
+        userId: bridgeMembersTable.userId,
+      })
+      .from(bridgeMembersTable)
+      .innerJoin(bridgesTable, eq(bridgesTable.id, bridgeMembersTable.bridgeId))
+      .leftJoin(
+        spaceMembersTable,
+        and(
+          eq(spaceMembersTable.spaceId, bridgesTable.spaceId),
+          eq(spaceMembersTable.userId, bridgeMembersTable.userId),
+        ),
+      )
+      .where(isNull(spaceMembersTable.userId));
 
-    const bridgeMembersByBridge = new Map<string, Set<string>>();
-    for (const m of memberRows) {
-      const key = m.bridgeId.toString();
-      const set = bridgeMembersByBridge.get(key) ?? new Set<string>();
-      set.add(m.userId.toString());
-      bridgeMembersByBridge.set(key, set);
-    }
-
-    const spaceMembersBySpace = new Map<string, Set<string>>();
-    for (const m of spaceMemberRows) {
-      const key = m.spaceId.toString();
-      const set = spaceMembersBySpace.get(key) ?? new Set<string>();
-      set.add(m.userId.toString());
-      spaceMembersBySpace.set(key, set);
-    }
-
-    const next = new Map<string, Set<string>>();
-    for (const row of rows) {
-      const id = row.id.toString();
-      const set = new Set<string>();
-      for (const uid of spaceMembersBySpace.get(row.spaceId.toString()) ?? [])
-        set.add(uid);
-      for (const uid of bridgeMembersByBridge.get(id) ?? []) set.add(uid);
-      next.set(id, set);
+    const outsidersByBridge = new Map<string, Set<string>>();
+    for (const row of outsiderRows) {
+      const bridgeId = row.bridgeId.toString();
+      const outsiders = outsidersByBridge.get(bridgeId) ?? new Set<string>();
+      outsiders.add(row.userId.toString());
+      outsidersByBridge.set(bridgeId, outsiders);
     }
 
     for (const [bridgeId, unsub] of this.unsubscribers) {
-      if (!next.has(bridgeId)) {
+      if (!activeBridgeIds.has(bridgeId)) {
         unsub();
         this.unsubscribers.delete(bridgeId);
       }
     }
 
-    this.recipientsByBridge = next;
+    this.outsidersByBridge = outsidersByBridge;
+    this.spaceIdByBridge = new Map(
+      rows.map((row) => [row.id.toString(), row.spaceId.toString()]),
+    );
 
-    for (const bridgeId of next.keys()) {
+    for (const bridgeId of activeBridgeIds) {
       if (this.unsubscribers.has(bridgeId)) continue;
       const unsub = subscribeBridge(bridgeId, (event) => {
         this.onBridgeEvent(event);
@@ -206,42 +216,31 @@ export class AppBridgePeer {
     bridgeId: string,
     eventName: GatewayBridgeEventName,
     data: unknown,
-    skipUserId?: string,
   ) {
-    const recipients = this.recipientsByBridge.get(bridgeId);
-    if (!recipients || recipients.size === 0) return;
+    const spaceId = this.spaceIdByBridge.get(bridgeId);
+    if (!spaceId) return;
 
-    for (const userId of recipients) {
-      if (skipUserId && userId === skipUserId) continue;
+    fireAndForget(() =>
+      emitEvent({ event: eventName, space_id: spaceId, data }),
+    );
+
+    for (const userId of this.outsidersByBridge.get(bridgeId) ?? [])
       fireAndForget(() =>
-        emitEvent({
-          event: eventName,
-          user_id: userId,
-          data,
-        }),
+        emitEvent({ event: eventName, user_id: userId, data }),
       );
-    }
   }
 
   private static onBridgeEvent(event: BridgeEvent) {
-    if (!this.recipientsByBridge.has(event.bridgeId)) return;
+    if (!this.spaceIdByBridge.has(event.bridgeId)) return;
 
     switch (event.type) {
-      case "CHAT": {
-        const skipUserId =
-          event.data.source === "app" ? event.data.userId : undefined;
-        this.emitToRecipients(
-          event.bridgeId,
-          "BridgeChat",
-          {
-            ...gatewayBase(event),
-            content: event.data.content,
-            avatarUrl: event.data.avatarUrl,
-          } satisfies GatewayBridgeChatPayload,
-          skipUserId,
-        );
+      case "CHAT":
+        this.emitToRecipients(event.bridgeId, "BridgeChat", {
+          ...gatewayBase(event),
+          content: event.data.content,
+          avatarUrl: event.data.avatarUrl,
+        } satisfies GatewayBridgeChatPayload);
         return;
-      }
       case "JOIN":
       case "LEAVE":
         this.emitToRecipients(
@@ -285,3 +284,41 @@ export class AppBridgePeer {
     }
   }
 }
+
+export const AppBridgePeer = {
+  start: () => LocalBridgePeer.start(),
+  stop: () => {
+    LocalBridgePeer.stop();
+  },
+  addOutsider: remoteVoid(
+    "realtime",
+    "bridge.addOutsider",
+    (bridgeId: string, userId: string) => {
+      LocalBridgePeer.addOutsider(bridgeId, userId);
+    },
+  ),
+  emitBridgeServersUpdate: remoteVoid(
+    "realtime",
+    "bridge.emitBridgeServersUpdate",
+    (...args: Parameters<typeof LocalBridgePeer.emitBridgeServersUpdate>) => {
+      LocalBridgePeer.emitBridgeServersUpdate(...args);
+    },
+  ),
+  emitBridgeUpdate: remoteVoid(
+    "realtime",
+    "bridge.emitBridgeUpdate",
+    (...args: Parameters<typeof LocalBridgePeer.emitBridgeUpdate>) => {
+      LocalBridgePeer.emitBridgeUpdate(...args);
+    },
+  ),
+  reloadBridges: remoteVoid("realtime", "bridge.reloadBridges", () =>
+    LocalBridgePeer.reloadBridges(),
+  ),
+  removeOutsider: remoteVoid(
+    "realtime",
+    "bridge.removeOutsider",
+    (bridgeId: string, userId: string) => {
+      LocalBridgePeer.removeOutsider(bridgeId, userId);
+    },
+  ),
+};

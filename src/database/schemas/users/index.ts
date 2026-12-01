@@ -8,4 +8,5 @@ export * from "./StaffAction";
 export * from "./StaffNote";
 export * from "./UserConnection";
 export * from "./UserActivityHistory";
+export * from "./DeletedAccountRecord";
 export * from "./relations";

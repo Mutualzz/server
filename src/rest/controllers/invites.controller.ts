@@ -1,5 +1,9 @@
 import { createNotification } from "@mutualzz/util/notifications";
 import {
+  findVanityInvite,
+  inviteSpaceColumns,
+} from "@mutualzz/util/vanityInvites";
+import {
   deleteCache,
   getCache,
   invalidateCache,
@@ -11,7 +15,11 @@ import {
   relationshipsTable,
   spaceMembersTable,
 } from "@mutualzz/database";
-import type { APIInvite, APIRelationship } from "@mutualzz/types";
+import type {
+  APIInvite,
+  APIPrivateUser,
+  APIRelationship,
+} from "@mutualzz/types";
 import {
   HttpException,
   HttpStatusCode,
@@ -40,8 +48,49 @@ import {
   validateInviteParamsGet,
 } from "@mutualzz/validators";
 import dayjs from "dayjs";
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, count, eq, gt, gte, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+
+const anonymousUserColumns = {
+  id: true,
+  username: true,
+  globalName: true,
+  avatar: true,
+  defaultAvatar: true,
+  accentColor: true,
+} as const;
+
+async function canModerateInvites(spaceId: string, userId: string) {
+  try {
+    await requireSpacePermissions({
+      spaceId,
+      userId,
+      needed: ["ManageSpace", "ManageChannels"],
+      mode: "Any",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const usableInvite = () =>
+  and(
+    or(isNull(invitesTable.expiresAt), gt(invitesTable.expiresAt, new Date())),
+    or(
+      eq(invitesTable.maxUses, 0),
+      lt(invitesTable.uses, invitesTable.maxUses),
+    ),
+  );
+
+const spentInvite = () =>
+  or(
+    lte(invitesTable.expiresAt, new Date()),
+    and(
+      gt(invitesTable.maxUses, 0),
+      gte(invitesTable.uses, invitesTable.maxUses),
+    ),
+  );
 
 // NOTE: Eventually we will need to implement other types of invites.
 export default class InvitesController {
@@ -118,7 +167,8 @@ export default class InvitesController {
       });
 
       let invite = await getCache("invite", code);
-      if (invite) return res.status(HttpStatusCode.Success).json(invite);
+      if (invite && String(invite.spaceId) === String(spaceId))
+        return res.status(HttpStatusCode.Success).json(invite);
 
       invite = await execNormalized<APIInvite>(
         db.query.invitesTable.findFirst({
@@ -153,30 +203,40 @@ export default class InvitesController {
         .pick({ code: true })
         .parse(req.params);
 
-      const viewerId = req.user.id;
+      const viewer = req.user as APIPrivateUser | undefined;
+      const viewerId = viewer?.id;
+      const userColumns = viewer ? publicUserColumns : anonymousUserColumns;
 
       const invite = await execNormalized<APIInvite>(
         db.query.invitesTable.findFirst({
           with: {
-            space: viewerId
-              ? {
-                  with: {
+            space: {
+              columns: inviteSpaceColumns,
+              with: viewerId
+                ? {
                     members: {
                       where: eq(spaceMembersTable.userId, BigInt(viewerId)),
                     },
-                  },
-                }
-              : true,
+                  }
+                : undefined,
+            },
             channel: { columns: { id: true, name: true, type: true } },
-            user: true,
-            inviter: { columns: publicUserColumns },
+            user: { columns: userColumns },
+            inviter: { columns: userColumns },
           },
           where: eq(invitesTable.code, code),
         }),
       );
 
-      if (!invite)
-        throw new HttpException(HttpStatusCode.NotFound, "Invite not found");
+      if (!invite) {
+        const vanityInvite = await findVanityInvite(code, viewerId);
+        if (!vanityInvite)
+          throw new HttpException(HttpStatusCode.NotFound, "Invite not found");
+
+        if (!viewer) vanityInvite.channel = null;
+
+        return res.status(HttpStatusCode.Success).json(vanityInvite);
+      }
 
       if (invite.expiresAt && dayjs().isAfter(dayjs(invite.expiresAt))) {
         await db.delete(invitesTable).where(eq(invitesTable.code, code));
@@ -187,6 +247,8 @@ export default class InvitesController {
 
         throw new HttpException(HttpStatusCode.NotFound, "Invite not found");
       }
+
+      if (!viewer) invite.channel = null;
 
       return res.status(HttpStatusCode.Success).json(invite);
     } catch (err) {
@@ -210,11 +272,17 @@ export default class InvitesController {
 
       const { channelId } = validateInviteBodyPost.parse(req.body);
 
-      await requireChannelPermissions({
+      const { channel } = await requireChannelPermissions({
         channelId,
         userId: user.id,
         needed: ["CreateInvites"],
       });
+
+      if (String(channel.spaceId) !== String(space.id))
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Channel does not belong to this space",
+        );
 
       const reuseWindowSecs = 60;
 
@@ -223,6 +291,8 @@ export default class InvitesController {
           where: and(
             eq(invitesTable.channelId, BigInt(channelId)),
             eq(invitesTable.spaceId, BigInt(spaceId)),
+            eq(invitesTable.inviterId, BigInt(user.id)),
+            usableInvite(),
             gte(
               invitesTable.createdAt,
               dayjs().subtract(reuseWindowSecs, "seconds").toDate(),
@@ -231,8 +301,31 @@ export default class InvitesController {
         }),
       );
 
-      if (recentInvite)
-        return res.status(HttpStatusCode.Success).json(recentInvite);
+      if (recentInvite) {
+        const recentEditSessionId = generateInviteCode();
+
+        await setCache(
+          "inviteEdit",
+          `${recentInvite.code}:${recentEditSessionId}`,
+          { inviterId: recentInvite.inviterId },
+        );
+
+        return res
+          .status(HttpStatusCode.Success)
+          .json({ ...recentInvite, editSessionId: recentEditSessionId });
+      }
+
+      const spentInvites = await db
+        .delete(invitesTable)
+        .where(and(eq(invitesTable.spaceId, BigInt(spaceId)), spentInvite()))
+        .returning({ code: invitesTable.code });
+
+      if (spentInvites.length > 0) {
+        await Promise.all(
+          spentInvites.map((invite) => deleteCache("invite", invite.code)),
+        );
+        await invalidateCache("invites", spaceId);
+      }
 
       const totalInvites = await db
         .select({
@@ -243,15 +336,24 @@ export default class InvitesController {
         .then((r) => r[0].count);
 
       if (totalInvites > 20) {
-        const oldestInvite = await execNormalized<APIInvite>(
+        const reusableInvite = await execNormalized<APIInvite>(
           db.query.invitesTable.findFirst({
-            where: eq(invitesTable.spaceId, BigInt(spaceId)),
+            where: and(
+              eq(invitesTable.spaceId, BigInt(spaceId)),
+              eq(invitesTable.channelId, BigInt(channelId)),
+              usableInvite(),
+            ),
             orderBy: invitesTable.createdAt,
           }),
         );
 
-        if (oldestInvite)
-          return res.status(HttpStatusCode.Success).json(oldestInvite);
+        if (reusableInvite)
+          return res.status(HttpStatusCode.Success).json(reusableInvite);
+
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "This space has reached its maximum number of invites",
+        );
       }
 
       const code = generateInviteCode();
@@ -385,7 +487,7 @@ export default class InvitesController {
         throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
       let invite = await getCache("invite", code);
-      if (!invite)
+      if (!invite || String(invite.spaceId) !== String(spaceId))
         invite = await execNormalized<APIInvite>(
           db.query.invitesTable.findFirst({
             where: and(
@@ -398,20 +500,7 @@ export default class InvitesController {
       if (!invite)
         throw new HttpException(HttpStatusCode.NotFound, "Invite not found");
 
-      let canModerate = false;
-      if (invite.channelId) {
-        try {
-          await requireChannelPermissions({
-            channelId: invite.channelId,
-            userId: user.id,
-            needed: ["CreateInvites"],
-          });
-
-          canModerate = true;
-        } catch {
-          canModerate = false;
-        }
-      }
+      const canModerate = await canModerateInvites(spaceId, user.id);
 
       const isInviter = BigInt(invite.inviterId) === BigInt(user.id);
 
@@ -446,16 +535,17 @@ export default class InvitesController {
 
       const { maxUses, expiresAt } = validateInviteBodyPatch.parse(req.body);
 
-      const neverExpires = expiresAt == null;
-
       invite = await execNormalized<APIInvite | null>(
         db
           .update(invitesTable)
           .set({
             maxUses: maxUses ?? invite.maxUses,
-            expiresAt: neverExpires
-              ? null
-              : dayjs().add(expiresAt, "seconds").toDate(),
+            ...(expiresAt !== undefined && {
+              expiresAt:
+                expiresAt === null
+                  ? null
+                  : dayjs().add(expiresAt, "seconds").toDate(),
+            }),
           })
           .where(
             and(
@@ -553,7 +643,7 @@ export default class InvitesController {
         throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
       let invite = await getCache("invite", code);
-      if (!invite)
+      if (!invite || String(invite.spaceId) !== String(spaceId))
         invite = await execNormalized<APIInvite>(
           db.query.invitesTable.findFirst({
             where: and(
@@ -566,34 +656,7 @@ export default class InvitesController {
       if (!invite)
         throw new HttpException(HttpStatusCode.NotFound, "Invite not found");
 
-      let canModerate = false;
-      if (invite.channelId) {
-        try {
-          await requireChannelPermissions({
-            channelId: invite.channelId,
-            userId: user.id,
-            needed: ["CreateInvites"],
-          });
-
-          canModerate = true;
-        } catch {
-          canModerate = false;
-        }
-      }
-
-      if (!canModerate) {
-        try {
-          await requireSpacePermissions({
-            spaceId,
-            userId: user.id,
-            needed: ["ManageChannels"],
-          });
-
-          canModerate = true;
-        } catch {
-          canModerate = false;
-        }
-      }
+      const canModerate = await canModerateInvites(spaceId, user.id);
 
       const isInviter = BigInt(invite.inviterId) === BigInt(user.id);
 
@@ -703,7 +766,7 @@ export default class InvitesController {
       const invite = await execNormalized<APIInvite>(
         db.query.invitesTable.findFirst({
           with: {
-            user: true,
+            user: { columns: publicUserColumns },
             inviter: { columns: publicUserColumns },
           },
           where: and(
@@ -743,7 +806,7 @@ export default class InvitesController {
       const existing = await execNormalized<APIInvite>(
         db.query.invitesTable.findFirst({
           with: {
-            user: true,
+            user: { columns: publicUserColumns },
             inviter: { columns: publicUserColumns },
           },
           where: and(
@@ -785,7 +848,7 @@ export default class InvitesController {
       const hydrated = await execNormalized<APIInvite>(
         db.query.invitesTable.findFirst({
           with: {
-            user: true,
+            user: { columns: publicUserColumns },
             inviter: { columns: publicUserColumns },
           },
           where: eq(invitesTable.code, invite.code),
@@ -817,7 +880,7 @@ export default class InvitesController {
       const invite = await execNormalized<APIInvite>(
         db.query.invitesTable.findFirst({
           with: {
-            user: true,
+            user: { columns: publicUserColumns },
           },
           where: and(
             eq(invitesTable.code, code),
@@ -1016,7 +1079,7 @@ export default class InvitesController {
       } else {
         await db
           .update(invitesTable)
-          .set({ uses: invite.uses + 1 })
+          .set({ uses: sql`${invitesTable.uses} + 1` })
           .where(eq(invitesTable.code, code));
       }
 

@@ -47,6 +47,38 @@ const FONT_SIGNATURES: Buffer[] = [
 export const isFontBuffer = (buffer: Buffer): boolean =>
   FONT_SIGNATURES.some((sig) => buffer.subarray(0, sig.length).equals(sig));
 
+const startsWithBytes = (buffer: Buffer, bytes: number[], offset = 0) =>
+  buffer.length >= offset + bytes.length &&
+  bytes.every((byte, index) => buffer[offset + index] === byte);
+
+const asciiAt = (buffer: Buffer, start: number, end: number) =>
+  buffer.subarray(start, end).toString("latin1");
+
+export const detectMediaType = (buffer: Buffer): string | null => {
+  if (startsWithBytes(buffer, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (startsWithBytes(buffer, [0x89, 0x50, 0x4e, 0x47])) return "image/png";
+  if (asciiAt(buffer, 0, 4) === "GIF8") return "image/gif";
+  if (startsWithBytes(buffer, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
+  if (asciiAt(buffer, 0, 4) === "OggS") return "audio/ogg";
+  if (asciiAt(buffer, 0, 3) === "ID3") return "audio/mpeg";
+
+  if (asciiAt(buffer, 0, 4) === "RIFF") {
+    const format = asciiAt(buffer, 8, 12);
+    if (format === "WEBP") return "image/webp";
+    if (format === "WAVE") return "audio/wav";
+  }
+
+  if (asciiAt(buffer, 4, 8) === "ftyp") {
+    const brand = asciiAt(buffer, 8, 12);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (brand.startsWith("hei") || brand.startsWith("mif"))
+      return "image/heic";
+    return "video/mp4";
+  }
+
+  return null;
+};
+
 export const validateAttachment = (
   mimetype: string,
   size: number,
@@ -100,6 +132,14 @@ export const checkArachnid = async (
   return data.is_match === true;
 };
 
+const escapeXml = (value: string) =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+
 export const reportToNCMEC = async (opts: {
   userId: string;
   username: string;
@@ -125,11 +165,11 @@ export const reportToNCMEC = async (opts: {
       <reportingPerson><email>trust-safety@mutualzz.com</email></reportingPerson>
     </reporter>
     <personOrUserReported>
-      <espIdentifier>${opts.userId}</espIdentifier>
-      <screenName>${opts.username}</screenName>
-      <email>${opts.email}</email>
+      <espIdentifier>${escapeXml(opts.userId)}</espIdentifier>
+      <screenName>${escapeXml(opts.username)}</screenName>
+      <email>${escapeXml(opts.email)}</email>
       <ipCaptureEvent>
-        <ipAddress>${opts.ipAddress}</ipAddress>
+        <ipAddress>${escapeXml(opts.ipAddress)}</ipAddress>
         <eventName>file_upload</eventName>
         <dateTime>${opts.uploadedAt}</dateTime>
       </ipCaptureEvent>

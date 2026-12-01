@@ -259,19 +259,6 @@ export default class ExpressionsController {
           "Failed to update expression",
         );
 
-      if (expression.spaceId)
-        await emitEvent({
-          space_id: expression.spaceId,
-          data: updatedExpression,
-          event: "ExpressionUpdate",
-        });
-      else
-        await emitEvent({
-          user_id: user.id,
-          data: updatedExpression,
-          event: "ExpressionUpdate",
-        });
-
       await setCache("expression", updatedExpression.id, updatedExpression);
       if (expression.spaceId)
         await invalidateCache("spaceHydrated", expression.spaceId);

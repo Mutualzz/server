@@ -1,17 +1,36 @@
 import { Logger } from "@mutualzz/logger";
-import { RabbitMQ } from "@mutualzz/util";
+import { publishToStream, subscribeEvent } from "@mutualzz/util";
+import { isSplitProcess, PROCESS_ID } from "@mutualzz/util/Services.ts";
 import { persistBridgeEvent } from "./BridgeMessages";
 import { isPersistedBridgeEvent, type BridgeEvent } from "./types";
 
 const logger = new Logger({ tag: "BridgeBus" });
 
-const exchangeFor = (bridgeId: string) => `bridge:${bridgeId}`;
+const streamIdFor = (bridgeId: string) => `bridge:${bridgeId}`;
 
 type BridgeListener = (event: BridgeEvent) => void;
 
-const localListeners = new Map<string, Set<BridgeListener>>();
+interface BridgeEnvelope {
+  origin: string;
+  event: BridgeEvent;
+}
 
-export const bridgeExchange = exchangeFor;
+interface BridgeListeners {
+  listeners: Set<BridgeListener>;
+  cancelStream: () => void;
+}
+
+const bridges = new Map<string, BridgeListeners>();
+
+const deliverLocally = (event: BridgeEvent) => {
+  for (const listener of bridges.get(event.bridgeId)?.listeners ?? []) {
+    try {
+      listener(event);
+    } catch (error) {
+      logger.error(`Local bridge listener error: ${error}`);
+    }
+  }
+};
 
 export const publishBridgeEvent = async (
   event: BridgeEvent,
@@ -21,48 +40,30 @@ export const publishBridgeEvent = async (
     await persistBridgeEvent(event);
   }
 
-  const locals = localListeners.get(event.bridgeId);
-  if (locals) {
-    for (const listener of locals) {
-      try {
-        listener(event);
-      } catch (error) {
-        logger.error(`Local bridge listener error: ${error}`);
-      }
-    }
-  }
+  deliverLocally(event);
 
-  if (!RabbitMQ.isEnabled()) return;
+  if (!isSplitProcess()) return;
 
-  const exchange = exchangeFor(event.bridgeId);
-  try {
-    const channel = await RabbitMQ.ensureChannel();
-    await channel.assertExchange(exchange, "fanout", {
-      durable: false,
-    });
-    const ok = channel.publish(
-      exchange,
-      "",
-      Buffer.from(JSON.stringify(event)),
-      { type: event.type },
-    );
-    if (!ok) {
-      logger.error(`Failed to publish ${event.type} to ${exchange}`);
-    }
-  } catch (error) {
-    logger.error(`publishBridgeEvent failed: ${error}`);
-    RabbitMQ.channel = null;
-  }
+  const envelope: BridgeEnvelope = { origin: PROCESS_ID, event };
+  await publishToStream(streamIdFor(event.bridgeId), event.type, envelope);
 };
 
-/** Subscribe within this process. Safe with publishBridgeEvent (no double-fire). */
+/** Subscribe to events published by any process. */
 export const subscribeBridge = (bridgeId: string, listener: BridgeListener) => {
-  const set = localListeners.get(bridgeId) ?? new Set();
-  set.add(listener);
-  localListeners.set(bridgeId, set);
+  const bridge = bridges.get(bridgeId) ?? {
+    listeners: new Set<BridgeListener>(),
+    cancelStream: subscribeEvent(streamIdFor(bridgeId), ({ data }) => {
+      const { origin, event } = data as BridgeEnvelope;
+      if (origin !== PROCESS_ID) deliverLocally(event);
+    }),
+  };
+  bridge.listeners.add(listener);
+  bridges.set(bridgeId, bridge);
 
   return () => {
-    set.delete(listener);
-    if (set.size === 0) localListeners.delete(bridgeId);
+    bridge.listeners.delete(listener);
+    if (bridge.listeners.size > 0 || bridges.get(bridgeId) !== bridge) return;
+    bridge.cancelStream();
+    bridges.delete(bridgeId);
   };
 };

@@ -15,6 +15,7 @@ import {
   ChannelType,
   type Client,
   type Message,
+  PermissionFlagsBits,
   WebhookClient,
 } from "discord.js";
 import { eq } from "drizzle-orm";
@@ -150,13 +151,35 @@ export class DiscordBridgePeer {
         this.client.channels.cache.get(channelId) ??
         (await this.client.channels.fetch(channelId));
       if (!channel) return false;
-      if (
-        "guildId" in channel &&
-        channel.guildId &&
-        channel.guildId !== guildId
-      )
+      return !channel.isDMBased() && channel.guildId === guildId;
+    } catch {
+      return false;
+    }
+  }
+
+  static async canUserManageChannel(
+    discordUserId: string,
+    guildId: string,
+    channelId: string,
+  ) {
+    if (!this.client) return false;
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || channel.isDMBased() || channel.guildId !== guildId)
         return false;
-      return true;
+
+      const member = await channel.guild.members.fetch({
+        user: discordUserId,
+        force: true,
+      });
+      if (!member.permissions.has(PermissionFlagsBits.ManageGuild))
+        return false;
+
+      return (
+        channel
+          .permissionsFor(member)
+          ?.has(PermissionFlagsBits.ViewChannel) ?? false
+      );
     } catch {
       return false;
     }

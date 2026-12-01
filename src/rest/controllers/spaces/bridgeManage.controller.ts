@@ -7,13 +7,15 @@ import {
 } from "@mutualzz/database";
 import {
   AppBridgePeer,
+  BRIDGE_DISABLED_CLOSE_CODE,
   buildPluginConfig,
   customServerName,
   generateBridgeToken,
-  playersForBridge,
+  MinecraftRemote,
+  TOKEN_REVOKED_CLOSE_CODE,
 } from "@mutualzz/minecraft";
-import { DiscordBridgePeer } from "@mutualzz/bot/bridge/DiscordBridgePeer";
-import { PresenceService } from "@mutualzz/gateway/presence/Presence.service";
+import { DiscordRemote } from "@mutualzz/bot/bridge/DiscordRemote";
+import { PresenceRemote } from "@mutualzz/gateway/Remote";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { Snowflake } from "@mutualzz/util";
 import {
@@ -47,15 +49,31 @@ export default class BridgeManageController {
         .where(eq(bridgesTable.id, bridge.id))
         .returning();
 
-      AppBridgePeer.emitBridgeUpdate(updated.id.toString(), {
-        id: updated.id.toString(),
+      const updatedId = updated.id.toString();
+      AppBridgePeer.emitBridgeUpdate(updatedId, {
+        id: updatedId,
         name: updated.name,
         status: updated.status,
       });
+      AppBridgePeer.emitBridgeServersUpdate(updatedId);
 
       if (patch.status !== undefined) {
-        void AppBridgePeer.reloadBridges();
-        void DiscordBridgePeer.reloadBindings();
+        void AppBridgePeer.reloadBridges().then(() => {
+          AppBridgePeer.emitBridgeUpdate(updatedId, {
+            id: updatedId,
+            name: updated.name,
+            status: updated.status,
+          });
+          AppBridgePeer.emitBridgeServersUpdate(updatedId);
+        });
+        void DiscordRemote.reloadBindings();
+
+        if (updated.status !== 0)
+          void MinecraftRemote.disconnectBridgeSessions(
+            updatedId,
+            BRIDGE_DISABLED_CLOSE_CODE,
+            "The bridge is archived",
+          );
       }
 
       res.json(serializeBridge(updated));
@@ -100,10 +118,12 @@ export default class BridgeManageController {
         .returning();
 
       const bridgeId = bridge.id.toString();
+      AppBridgePeer.emitBridgeServersUpdate(bridgeId);
       const presenceServerName = customServerName(serverId, displayName);
 
-      const onlineOnServer = playersForBridge(bridgeId).filter(
-        (p) => p.serverId === serverId,
+      const onlinePlayers = await MinecraftRemote.playersForBridge(bridgeId);
+      const onlineOnServer = onlinePlayers.filter(
+        (player) => player.serverId === serverId,
       );
 
       for (const player of onlineOnServer) {
@@ -111,13 +131,10 @@ export default class BridgeManageController {
           where: eq(minecraftLinksTable.minecraftUuid, player.uuid),
         });
         if (!link) continue;
-        void PresenceService.setMinecraftBridgeActivity(
-          link.userId.toString(),
-          {
-            bridgeId,
-            serverName: presenceServerName,
-          },
-        ).catch(() => null);
+        void PresenceRemote.setMinecraftBridgeActivity(link.userId.toString(), {
+          bridgeId,
+          serverName: presenceServerName,
+        }).catch(() => null);
       }
 
       res.json({
@@ -164,6 +181,13 @@ export default class BridgeManageController {
         token: token.plaintext,
         pluginConfig: buildPluginConfig(token.plaintext, serverId || undefined),
       });
+
+      void MinecraftRemote.disconnectBridgeSessions(
+        bridge.id.toString(),
+        TOKEN_REVOKED_CLOSE_CODE,
+        "The bridge token was replaced",
+      );
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString());
     } catch (error) {
       next(error);
     }
@@ -175,8 +199,16 @@ export default class BridgeManageController {
       await requireBridgeAdmin(req, bridge);
 
       await db.delete(bridgesTable).where(eq(bridgesTable.id, bridge.id));
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString(), {
+        deleted: true,
+      });
+      void MinecraftRemote.disconnectBridgeSessions(
+        bridge.id.toString(),
+        BRIDGE_DISABLED_CLOSE_CODE,
+        "The bridge was deleted",
+      );
 
-      void DiscordBridgePeer.reloadBindings();
+      void DiscordRemote.reloadBindings();
       void AppBridgePeer.reloadBridges();
 
       res.status(HttpStatusCode.NoContent).send();

@@ -1,10 +1,16 @@
-import { closeDatabase, pool } from "@mutualzz/database";
-import { withTimeout } from "@mutualzz/util";
+import { pool } from "@mutualzz/database";
+import { onEventStreamLost, withTimeout } from "@mutualzz/util";
 import http, { type Server as HttpServer, type ServerResponse } from "http";
+import { setTimeout as delay } from "timers/promises";
 import { WebSocketServer } from "ws";
 import { logger } from "./Logger";
 import Connection from "./events/Connection";
+import { dropAllSessions } from "./Listener";
+import { rebuildAllLists } from "./memberList/MemberListRegistry";
 import { DEFAULT_PORT } from "./util/Constants";
+import { flushAllSessionBufferWrites } from "./util/SessionEventBuffer";
+import { flushAllSessionSeqs } from "./util/Session";
+import { beginShutdown } from "./util/Shutdown";
 import type { WebSocket } from "./util/WebSocket";
 import { initVoiceState } from "@mutualzz/gateway/voice/init.ts";
 import { initCallState } from "@mutualzz/gateway/call/init.ts";
@@ -13,6 +19,9 @@ import { startScheduleSweepers } from "./reminders/ScheduleSweepers.ts";
 import { redis } from "../util/Redis";
 
 const PING_INTERVAL_MS = 30_000;
+const SERVICE_RESTART_CODE = 1012;
+const CLOSE_WAIT_MS = 1_000;
+const CLOSE_POLL_MS = 50;
 
 export class Server {
   private readonly ws: WebSocketServer;
@@ -90,6 +99,8 @@ export class Server {
 
   async start() {
     if (!this.server.listening) {
+      onEventStreamLost(dropAllSessions);
+      onEventStreamLost(rebuildAllLists);
       PresenceService.startBackgroundWorkers();
       startScheduleSweepers();
       this.server.listen(this.port, () => {
@@ -128,11 +139,22 @@ export class Server {
       clearInterval(this.pingInterval);
       this.pingInterval = null;
     }
-    this.ws.clients.forEach((x) => x.close());
-    this.ws.close(() => {
-      this.server.close(() => {
-        closeDatabase();
-      });
-    });
+    beginShutdown();
+    this.server.close();
+
+    for (const client of this.ws.clients)
+      client.close(SERVICE_RESTART_CODE, "Server is restarting");
+
+    const flushed = Promise.all([
+      flushAllSessionSeqs(),
+      flushAllSessionBufferWrites(),
+    ]);
+
+    const deadline = Date.now() + CLOSE_WAIT_MS;
+    while (this.ws.clients.size > 0 && Date.now() < deadline)
+      await delay(CLOSE_POLL_MS);
+
+    for (const client of this.ws.clients) client.terminate();
+    await flushed;
   }
 }

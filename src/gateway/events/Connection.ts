@@ -1,4 +1,5 @@
 import { GatewayCloseCodes } from "@mutualzz/types";
+import { getClientIp } from "@mutualzz/util";
 import type { IncomingMessage } from "http";
 import type { WebSocketServer } from "ws";
 import { logger } from "../Logger";
@@ -17,7 +18,11 @@ export default async function Connection(
   socket: WebSocket,
   request: IncomingMessage,
 ) {
-  const ipAddress = request.socket.remoteAddress;
+  socket.on("error", (error) => {
+    logger.error(`Gateway socket error: ${error}`);
+  });
+
+  const ipAddress = getClientIp(request);
 
   if (!ipAddress)
     return socket.close(
@@ -55,7 +60,6 @@ export default async function Connection(
     socket.on("close", Close);
     // @ts-expect-error The types errors do not matter in this case
     socket.on("message", Message);
-    socket.on("error", logger.error);
 
     socket.events = {};
     socket.sequence = 0;

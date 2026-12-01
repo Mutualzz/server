@@ -1,5 +1,9 @@
 import { db, minecraftInventoriesTable } from "@mutualzz/database";
-import { playersForBridge, serializeInventory } from "@mutualzz/minecraft";
+import {
+  AppBridgePeer,
+  MinecraftRemote,
+  serializeInventory,
+} from "@mutualzz/minecraft";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   bridgeInventoryParams,
@@ -66,6 +70,9 @@ export default class SpaceBridgeInventoriesController {
           ),
         );
 
+      AppBridgePeer.emitBridgeServersUpdate(bridge.id.toString(), {
+        inventories: true,
+      });
       res.status(HttpStatusCode.NoContent).send();
     } catch (error) {
       next(error);
@@ -85,7 +92,8 @@ export default class SpaceBridgeInventoriesController {
       );
 
       const bridgeId = bridge.id.toString();
-      const onlineUuids = playersForBridge(bridgeId).map((player) =>
+      const onlinePlayers = await MinecraftRemote.playersForBridge(bridgeId);
+      const onlineUuids = onlinePlayers.map((player) =>
         player.uuid.toLowerCase(),
       );
       const pattern = q

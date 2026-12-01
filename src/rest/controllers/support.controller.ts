@@ -21,7 +21,7 @@ import {
   validateSupportTicketParams,
   validateSupportTicketsQuery,
 } from "@mutualzz/validators";
-import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, or, type SQL } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 
 const PENDING_TICKET_STATUSES = ["open", "awaiting_reply"] as const;
@@ -32,6 +32,24 @@ const supportUserColumns = {
   globalName: true,
   avatar: true,
 } as const;
+
+const ticketsBefore = async (ticketId: string) => {
+  const cursor = await db.query.supportTicketsTable.findFirst({
+    where: eq(supportTicketsTable.id, BigInt(ticketId)),
+    columns: { id: true, lastMessageAt: true },
+  });
+
+  if (!cursor)
+    throw new HttpException(HttpStatusCode.NotFound, "Ticket not found");
+
+  return or(
+    lt(supportTicketsTable.lastMessageAt, cursor.lastMessageAt),
+    and(
+      eq(supportTicketsTable.lastMessageAt, cursor.lastMessageAt),
+      lt(supportTicketsTable.id, cursor.id),
+    ),
+  );
+};
 
 const loadTicketDetail = async (
   ticketId: string,
@@ -102,14 +120,19 @@ export default class SupportController {
         req.query,
       );
 
-      const conditions = [eq(supportTicketsTable.userId, BigInt(user.id))];
+      const conditions: (SQL | undefined)[] = [
+        eq(supportTicketsTable.userId, BigInt(user.id)),
+      ];
       if (status) conditions.push(eq(supportTicketsTable.status, status));
-      if (before) conditions.push(lt(supportTicketsTable.id, BigInt(before)));
+      if (before) conditions.push(await ticketsBefore(before));
 
       const tickets = await execNormalizedMany<APISupportTicket>(
         db.query.supportTicketsTable.findMany({
           where: and(...conditions),
-          orderBy: desc(supportTicketsTable.lastMessageAt),
+          orderBy: [
+            desc(supportTicketsTable.lastMessageAt),
+            desc(supportTicketsTable.id),
+          ],
           limit,
           with: {
             user: { columns: supportUserColumns },
@@ -264,4 +287,9 @@ export default class SupportController {
   }
 }
 
-export { loadTicketDetail, notifyUserOfStaffReply, supportUserColumns };
+export {
+  loadTicketDetail,
+  notifyUserOfStaffReply,
+  supportUserColumns,
+  ticketsBefore,
+};

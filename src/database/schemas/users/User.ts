@@ -49,6 +49,7 @@ export const usersTable = pgTable(
     restrictedUntil: timestamp(),
     restrictionReason: text(),
     lastSeenAt: timestamp(),
+    deletionScheduledAt: timestamp(),
 
     createdAt: timestamp().notNull().defaultNow(),
     updatedAt: timestamp()
@@ -58,6 +59,9 @@ export const usersTable = pgTable(
   },
   (table) => [
     index("user_created_at_idx").on(table.createdAt),
+    index("user_deletion_scheduled_at_idx")
+      .on(table.deletionScheduledAt)
+      .where(sql`${table.deletionScheduledAt} is not null`),
     uniqueIndex("user_discord_id_idx")
       .on(table.discordId)
       .where(sql`${table.discordId} is not null`),
@@ -73,7 +77,14 @@ export const toPublicUser = (user: APIPrivateUser) => {
     restrictedUntil,
     restrictionReason,
     lastSeenAt,
+    deletionScheduledAt,
+    discordId,
     ...publicUser
-  } = user;
+  } = user as APIPrivateUser & { deletionScheduledAt?: Date | null };
   return publicUser;
 };
+
+export const toSelfUser = (user: APIPrivateUser) => ({
+  ...toPublicUser({ ...user }),
+  discordId: user.discordId ?? null,
+});

@@ -23,6 +23,8 @@ export const spacesTable = pgTable(
         themeId: text(),
 
         vanityCode: text().unique(),
+        vanityUses: integer().default(0).notNull(),
+        vanityChannelId: bigint({ mode: "bigint" }),
 
         createdAt: timestamp({ withTimezone: true, mode: "date" })
             .notNull()

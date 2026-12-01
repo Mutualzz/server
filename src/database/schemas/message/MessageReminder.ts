@@ -39,6 +39,8 @@ export const messageRemindersTable = pgTable(
     index("message_reminders_pending_idx")
       .on(table.remindAt)
       .where(sql`${table.firedAt} is null`),
+    index("message_reminders_message_id_idx").on(table.messageId),
+    index("message_reminders_channel_id_idx").on(table.channelId),
   ],
 );
 

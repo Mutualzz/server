@@ -565,7 +565,7 @@ export class VoicePeerSession {
       const socket = new WebSocket(url.toString());
       this.socket = socket;
       socket.once("open", () => resolve());
-      socket.once("error", (err) => reject(err));
+      socket.on("error", (err) => reject(err));
       socket.on("message", (raw) => {
         void this.onMessage(String(raw));
       });
