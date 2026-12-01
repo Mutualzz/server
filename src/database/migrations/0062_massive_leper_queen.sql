@@ -1,2 +1,2 @@
-ALTER TABLE "users" DROP CONSTRAINT "users_discordId_unique";--> statement-breakpoint
-ALTER TABLE "users" DROP COLUMN "discordId";
+ALTER TABLE "users" DROP CONSTRAINT IF EXISTS "users_discordId_unique";--> statement-breakpoint
+ALTER TABLE "users" DROP COLUMN IF EXISTS "discordId";
