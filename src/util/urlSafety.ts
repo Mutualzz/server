@@ -1,6 +1,6 @@
 import { lookup as lookupCallback } from "node:dns";
 import dns from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { BlockList, isIP, type LookupFunction } from "node:net";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
