@@ -1,3 +1,4 @@
+import { lookup as lookupCallback } from "node:dns";
 import dns from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
@@ -49,6 +50,30 @@ const isBlockedAddress = (address: string) => {
   if (family === 4) return blockedIPv4.check(address, "ipv4");
   if (family === 6) return blockedIPv6.check(address, "ipv6");
   return false;
+};
+
+export const safeLookup: LookupFunction = (hostname, options, callback) => {
+  lookupCallback(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) {
+      callback(error, "");
+      return;
+    }
+
+    if (
+      addresses.length === 0 ||
+      addresses.some(({ address }) => isBlockedAddress(address))
+    ) {
+      callback(new Error(`Blocked address for ${hostname}`), "");
+      return;
+    }
+
+    if (options.all) {
+      callback(null, addresses);
+      return;
+    }
+
+    callback(null, addresses[0].address, addresses[0].family);
+  });
 };
 
 const normalizeHostname = (hostname: string) =>

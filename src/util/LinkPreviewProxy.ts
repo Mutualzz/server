@@ -1,7 +1,7 @@
 import { HttpsProxyAgent } from "https-proxy-agent";
-import { fetch as undiciFetch, ProxyAgent } from "undici";
+import { fetch as undiciFetch, ProxyAgent, Agent } from "undici";
 import urlMetadata from "url-metadata";
-import { isSafeFetchUrlAsync } from "./urlSafety";
+import { isSafeFetchUrlAsync, safeLookup } from "./urlSafety";
 
 const proxyUrl = process.env.LINK_PREVIEW_PROXY;
 
@@ -10,7 +10,9 @@ export const linkPreviewAgent = proxyUrl
   ? new HttpsProxyAgent(proxyUrl)
   : undefined;
 
-const dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
+const dispatcher = proxyUrl
+  ? new ProxyAgent(proxyUrl)
+  : new Agent({ connect: { lookup: safeLookup } });
 
 interface LinkPreviewInit {
   method?: string;
@@ -21,7 +23,7 @@ interface LinkPreviewInit {
 
 // For plain fetches of user-posted URLs (HEAD checks).
 export const linkPreviewFetch = (url: string, init: LinkPreviewInit = {}) =>
-  dispatcher ? undiciFetch(url, { ...init, dispatcher }) : fetch(url, init);
+  undiciFetch(url, { ...init, dispatcher });
 
 const MAX_PREVIEW_REDIRECTS = 5;
 const PREVIEW_TIMEOUT_MS = 10_000;
