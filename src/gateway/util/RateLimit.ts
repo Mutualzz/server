@@ -10,7 +10,7 @@ export function checkGlobalRateLimit(
     limit = 1200,
     window = 60_000,
 ): boolean {
-    const key = `${socket.sessionId}:global`;
+    const key = "global";
     const now = Date.now();
 
     let bucket = socket.rateLimits.get(key);
@@ -32,7 +32,7 @@ export function checkRateLimit(
     limit = 60,
     window = 60_000,
 ) {
-    const key = `${socket.sessionId}:${opcode}`;
+    const key = String(opcode);
     const now = Date.now();
 
     let bucket = socket.rateLimits.get(key);

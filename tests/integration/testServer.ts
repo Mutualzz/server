@@ -49,7 +49,7 @@ const waitFor = async (name: string, isReady: () => Promise<boolean>) => {
   throw new Error(`${name} did not start in time`);
 };
 
-export const startTestServer = async () => {
+export const startTestServer = async ({ realtime = false } = {}) => {
   const containers: string[] = [];
   const launch = (...args: Parameters<typeof startContainer>) => {
     const container = startContainer(...args);
@@ -91,6 +91,8 @@ export const startTestServer = async () => {
     });
 
     const restPort = await freePort();
+    const gatewayPort = await freePort();
+    const bridgePort = await freePort();
     const server = spawn(
       process.execPath,
       ["--import", "tsx", "./src/bundle/index.ts"],
@@ -98,8 +100,10 @@ export const startTestServer = async () => {
         env: {
           PATH: process.env.PATH,
           NODE_ENV: "production",
-          SERVICES: "rest",
+          SERVICES: realtime ? "rest,realtime" : "rest",
           REST_PORT: restPort,
+          WS_PORT: gatewayPort,
+          MC_BRIDGE_PORT: bridgePort,
           DATABASE: database,
           REDIS_HOST: "127.0.0.1",
           REDIS_PORT: redis.port,
@@ -128,6 +132,8 @@ export const startTestServer = async () => {
     server.stderr.on("data", (chunk) => (output += chunk));
 
     const url = `http://127.0.0.1:${restPort}`;
+    const gatewayHealth = `http://127.0.0.1:${gatewayPort}/health`;
+    const gatewayUrl = `ws://127.0.0.1:${gatewayPort}/?encoding=json&compress=none`;
     const stop = async () => {
       if (server.exitCode === null) {
         server.kill("SIGTERM");
@@ -140,7 +146,8 @@ export const startTestServer = async () => {
     try {
       await waitFor("Server", async () => {
         if (server.exitCode !== null) return true;
-        return (await fetch(`${url}/health`)).ok;
+        if (!(await fetch(`${url}/health`)).ok) return false;
+        return !realtime || (await fetch(gatewayHealth)).ok;
       });
       if (server.exitCode !== null) throw new Error("Server exited");
     } catch (error) {
@@ -176,7 +183,14 @@ export const startTestServer = async () => {
     const login = (username: string, password = PASSWORD) =>
       request("POST", "/auth/login", { body: { username, password } });
 
-    return { pool, request, login, stop, output: () => output };
+    return {
+      pool,
+      request,
+      login,
+      stop,
+      gatewayUrl,
+      output: () => output,
+    };
   } catch (error) {
     removeContainers();
     throw error;
