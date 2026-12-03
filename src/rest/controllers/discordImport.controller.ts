@@ -1,9 +1,11 @@
+import { db, spaceDiscordImportsTable, spacesTable } from "@mutualzz/database";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   hasDiscordImportGrant,
   MAX_IMPORTED_EXPRESSIONS,
 } from "@mutualzz/util/DiscordImport";
 import { validateDiscordImportPreview } from "@mutualzz/validators";
+import { and, eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
   discordEmojiUrl,
@@ -33,13 +35,30 @@ export default class DiscordImportController {
         );
       }
 
-      const [guild, channels, roles, emojis, stickers] = await Promise.all([
-        fetchDiscordGuild(guildId),
-        fetchDiscordGuildChannels(guildId),
-        fetchDiscordGuildRoles(guildId),
-        fetchDiscordGuildEmojis(guildId),
-        fetchDiscordGuildStickers(guildId),
-      ]);
+      const [guild, channels, roles, emojis, stickers, previousImports] =
+        await Promise.all([
+          fetchDiscordGuild(guildId),
+          fetchDiscordGuildChannels(guildId),
+          fetchDiscordGuildRoles(guildId),
+          fetchDiscordGuildEmojis(guildId),
+          fetchDiscordGuildStickers(guildId),
+          db
+            .select({
+              spaceId: spaceDiscordImportsTable.spaceId,
+              lastImportedAt: spaceDiscordImportsTable.lastImportedAt,
+            })
+            .from(spaceDiscordImportsTable)
+            .innerJoin(
+              spacesTable,
+              eq(spacesTable.id, spaceDiscordImportsTable.spaceId),
+            )
+            .where(
+              and(
+                eq(spaceDiscordImportsTable.discordGuildId, BigInt(guildId)),
+                eq(spacesTable.ownerId, BigInt(user.id)),
+              ),
+            ),
+        ]);
       const importableStickers = stickers.filter(isImportableDiscordSticker);
 
       const importableChannels = channels.filter(
@@ -109,6 +128,10 @@ export default class DiscordImportController {
           url: discordStickerUrl(sticker),
         })),
         maxExpressions: MAX_IMPORTED_EXPRESSIONS,
+        previousImports: previousImports.map((previousImport) => ({
+          spaceId: previousImport.spaceId.toString(),
+          lastImportedAt: previousImport.lastImportedAt.toISOString(),
+        })),
         skippedChannelCount: channels.length - importableChannels.length,
         skippedStickerCount: stickers.length - importableStickers.length,
       });

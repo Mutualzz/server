@@ -59,7 +59,8 @@ export async function onDiscordImportExecute(
     return;
   }
 
-  const { nonce, guildId, spaceName, ...selection } = parsed.data;
+  const { nonce, guildId, spaceName, targetSpaceId, ...selection } =
+    parsed.data;
   let lastStage: DiscordImportStage | null = null;
   let lastSentAt = 0;
 
@@ -68,6 +69,7 @@ export async function onDiscordImportExecute(
       userId: this.userId,
       guildId,
       spaceName,
+      targetSpaceId,
       selection,
       onProgress: (stage, completed, total) => {
         const now = Date.now();

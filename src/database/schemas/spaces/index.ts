@@ -7,6 +7,7 @@ export * from "./SpaceMemberProfile";
 export * from "./SpaceMemberProfileVersion";
 export * from "./VoiceModeration";
 export * from "./SpaceBan";
+export * from "./SpaceDiscordImport";
 export * from "./SpaceMemberNotificationSettings";
 export * from "./SpacePartnerApplication";
 export * from "./SpacePartnerApplicationRelations";

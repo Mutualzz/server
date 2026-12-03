@@ -1,13 +1,15 @@
 import { memberFlags, permissionFlags, roleFlags } from "@mutualzz/bitfield";
-import { setCache } from "@mutualzz/cache";
+import { deleteCache, invalidateCache, setCache } from "@mutualzz/cache";
 import { Logger } from "@mutualzz/logger";
 import {
   channelRoleOverwritesTable,
   channelsTable,
+  type DatabaseTransaction,
   db,
   expressionsTable,
   invitesTable,
   rolesTable,
+  spaceDiscordImportsTable,
   spaceMemberRolesTable,
   spaceMembersTable,
   spacesTable,
@@ -22,10 +24,10 @@ import type {
   APISpace,
   APISpaceMember,
   APIUserSettings,
-  ChannelType,
   DiscordImportStage,
 } from "@mutualzz/types";
 import {
+  ChannelType,
   ExpressionType,
   HttpException,
   HttpStatusCode,
@@ -33,13 +35,16 @@ import {
 } from "@mutualzz/types";
 import { CHANNEL_TOPIC_MAX_LENGTH } from "@mutualzz/validators";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   bucketName,
   emitEvent,
   execNormalized,
   fireAndForgetAll,
   generateHash,
+  getChannel,
+  getSpace,
+  getSpaceHydrated,
   redis,
   s3Client,
   Snowflake,
@@ -66,6 +71,10 @@ import {
 const logger = new Logger({ tag: "DiscordImport" });
 
 export const MAX_IMPORTED_EXPRESSIONS = 100;
+const MAX_EXPRESSION_NAME_LENGTH = 32;
+
+const expressionNameKey = (type: ExpressionType, name: string) =>
+  `${type}:${name.toLowerCase()}`;
 const DISCORD_CATEGORY_TYPE = 4;
 const IMPORTED_ICON_SIZE = 512;
 const MAX_DESCRIPTION_LENGTH = 1000;
@@ -87,7 +96,8 @@ export interface DiscordImportSelection {
 interface RunDiscordImportOptions {
   userId: string;
   guildId: string;
-  spaceName: string;
+  spaceName?: string;
+  targetSpaceId?: string;
   selection?: DiscordImportSelection;
   onProgress?: DiscordImportProgressCallback;
 }
@@ -286,13 +296,113 @@ export async function runDiscordImport(options: RunDiscordImportOptions) {
   return result;
 }
 
+async function loadImportTarget(targetSpaceId: string, userId: string) {
+  const targetSpace = await getSpace(targetSpaceId);
+  if (!targetSpace)
+    throw new HttpException(HttpStatusCode.NotFound, "Space not found");
+  if (targetSpace.ownerId !== userId)
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "Only the space owner can import into it",
+    );
+  return targetSpace;
+}
+
+interface CreateImportedSpaceOptions {
+  spaceId: bigint;
+  spaceName: string;
+  userId: string;
+  iconHash: string | null;
+  description: string | null;
+}
+
+async function createImportedSpace(
+  tx: DatabaseTransaction,
+  {
+    spaceId,
+    spaceName,
+    userId,
+    iconHash,
+    description,
+  }: CreateImportedSpaceOptions,
+) {
+  const space = await execNormalized<APISpace | null>(
+    tx
+      .insert(spacesTable)
+      .values({
+        id: spaceId,
+        name: spaceName,
+        ownerId: BigInt(userId),
+        icon: iconHash,
+        description,
+      })
+      .returning()
+      .then(firstRow),
+  );
+
+  const ownerMember = await execNormalized<APISpaceMember | null>(
+    tx
+      .insert(spaceMembersTable)
+      .values({
+        spaceId,
+        userId: BigInt(userId),
+        flags: memberFlags.Owner,
+      })
+      .returning()
+      .then(firstRow),
+  );
+
+  const everyoneRole = await execNormalized<APIRole | null>(
+    tx
+      .insert(rolesTable)
+      .values({
+        id: spaceId,
+        name: "@everyone",
+        spaceId,
+        flags: roleFlags.Everyone,
+        allow:
+          permissionFlags.ViewChannel |
+          permissionFlags.SendMessages |
+          permissionFlags.CreateInvites |
+          permissionFlags.Connect |
+          permissionFlags.Speak |
+          permissionFlags.ReadMessageHistory |
+          permissionFlags.AddReactions |
+          permissionFlags.AttachFiles |
+          permissionFlags.EmbedLinks,
+      })
+      .returning()
+      .then(firstRow),
+  );
+
+  if (!space || !ownerMember || !everyoneRole) {
+    throw new HttpException(
+      HttpStatusCode.InternalServerError,
+      "Failed to create space",
+    );
+  }
+
+  return { space, ownerMember, everyoneRole };
+}
+
 async function performDiscordImport({
   userId,
   guildId,
   spaceName,
+  targetSpaceId,
   selection = {},
   onProgress = () => undefined,
 }: RunDiscordImportOptions) {
+  if (!targetSpaceId && !spaceName)
+    throw new HttpException(
+      HttpStatusCode.BadRequest,
+      "A space name is required for a new space",
+    );
+
+  const targetSpace = targetSpaceId
+    ? await loadImportTarget(targetSpaceId, userId)
+    : null;
+
   onProgress("fetching", 0, 1);
 
   const [guild, channels, roles, emojis, stickers] = await Promise.all([
@@ -305,7 +415,34 @@ async function performDiscordImport({
 
   onProgress("fetching", 1, 1);
 
-  const spaceId = BigInt(Snowflake.generate());
+  const spaceId = targetSpace
+    ? BigInt(targetSpace.id)
+    : BigInt(Snowflake.generate());
+  const existingExpressions = targetSpace
+    ? await db
+        .select({ name: expressionsTable.name, type: expressionsTable.type })
+        .from(expressionsTable)
+        .where(eq(expressionsTable.spaceId, spaceId))
+    : [];
+  const expressionLimit = MAX_IMPORTED_EXPRESSIONS - existingExpressions.length;
+  const takenExpressionNames = new Set(
+    existingExpressions.map((expression) =>
+      expressionNameKey(expression.type, expression.name),
+    ),
+  );
+  const uniqueExpressionName = (type: ExpressionType, name: string) => {
+    let candidate = name;
+    for (
+      let suffix = 2;
+      takenExpressionNames.has(expressionNameKey(type, candidate));
+      suffix++
+    ) {
+      const suffixText = `_${suffix}`;
+      candidate = `${name.slice(0, MAX_EXPRESSION_NAME_LENGTH - suffixText.length)}${suffixText}`;
+    }
+    takenExpressionNames.add(expressionNameKey(type, candidate));
+    return candidate;
+  };
 
   const selectedEmojis = emojis.filter((emoji) =>
     isSelected(selection.emojiIds, emoji.id),
@@ -318,23 +455,28 @@ async function performDiscordImport({
   const expressionDownloads: ExpressionDownload[] = [
     ...selectedEmojis.map((emoji) => ({
       url: discordEmojiUrl(emoji),
-      name: emoji.name.slice(0, 32),
+      name: emoji.name.slice(0, MAX_EXPRESSION_NAME_LENGTH),
       type: ExpressionType.Emoji,
       isAnimated: !!emoji.animated,
     })),
     ...selectedStickers.map((sticker) => ({
       url: discordStickerUrl(sticker),
-      name: sticker.name.slice(0, 32),
+      name: sticker.name.slice(0, MAX_EXPRESSION_NAME_LENGTH),
       type: ExpressionType.Sticker,
       isAnimated: sticker.format_type === DiscordStickerFormat.Gif,
     })),
-  ].slice(0, MAX_IMPORTED_EXPRESSIONS);
+  ]
+    .slice(0, Math.max(expressionLimit, 0))
+    .map((download) => ({
+      ...download,
+      name: uniqueExpressionName(download.type, download.name),
+    }));
 
   let processedExpressionCount = 0;
   onProgress("emojis", 0, expressionDownloads.length);
 
   const [iconHash, uploadedExpressions] = await Promise.all([
-    uploadGuildIcon(guild, spaceId),
+    targetSpace ? null : uploadGuildIcon(guild, spaceId),
     Promise.all(
       expressionDownloads.map(async (download) => {
         const uploaded = await uploadExpression(download);
@@ -352,65 +494,9 @@ async function performDiscordImport({
   const result = await db.transaction(async (tx) => {
     onProgress("space", 0, 1);
 
-    const space = await execNormalized<APISpace | null>(
-      tx
-        .insert(spacesTable)
-        .values({
-          id: spaceId,
-          name: spaceName,
-          ownerId: BigInt(userId),
-          icon: iconHash,
-          description:
-            guild.description?.trim().slice(0, MAX_DESCRIPTION_LENGTH) || null,
-        })
-        .returning()
-        .then(firstRow),
-    );
-
-    const ownerMember = await execNormalized<APISpaceMember | null>(
-      tx
-        .insert(spaceMembersTable)
-        .values({
-          spaceId,
-          userId: BigInt(userId),
-          flags: memberFlags.Owner,
-        })
-        .returning()
-        .then(firstRow),
-    );
-
-    const everyoneRole = await execNormalized<APIRole | null>(
-      tx
-        .insert(rolesTable)
-        .values({
-          id: spaceId,
-          name: "@everyone",
-          spaceId,
-          flags: roleFlags.Everyone,
-          allow:
-            permissionFlags.ViewChannel |
-            permissionFlags.SendMessages |
-            permissionFlags.CreateInvites |
-            permissionFlags.Connect |
-            permissionFlags.Speak |
-            permissionFlags.ReadMessageHistory |
-            permissionFlags.AddReactions |
-            permissionFlags.AttachFiles |
-            permissionFlags.EmbedLinks,
-        })
-        .returning()
-        .then(firstRow),
-    );
-
-    if (!space || !ownerMember || !everyoneRole) {
-      throw new HttpException(
-        HttpStatusCode.InternalServerError,
-        "Failed to create space",
-      );
-    }
-
     const ownerMemberRoles: APIMemberRole[] = [];
     const assignRoleToOwner = async (roleId: bigint) => {
+      if (targetSpace) return;
       await tx.insert(spaceMemberRolesTable).values({
         spaceId,
         userId: BigInt(userId),
@@ -423,7 +509,60 @@ async function performDiscordImport({
       });
     };
 
-    await assignRoleToOwner(spaceId);
+    const createdSpace = targetSpace
+      ? null
+      : await createImportedSpace(tx, {
+          spaceId,
+          spaceName: spaceName as string,
+          userId,
+          iconHash,
+          description:
+            guild.description?.trim().slice(0, MAX_DESCRIPTION_LENGTH) || null,
+        });
+    const space = targetSpace ?? createdSpace?.space;
+    if (!space) {
+      throw new HttpException(
+        HttpStatusCode.InternalServerError,
+        "Failed to create space",
+      );
+    }
+    if (createdSpace) await assignRoleToOwner(spaceId);
+
+    if (targetSpace) {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${targetSpace.id}, 1))`,
+      );
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`${targetSpace.id}:root`}, 0))`,
+      );
+    }
+
+    const [highestRole] = targetSpace
+      ? await tx
+          .select({ position: rolesTable.position })
+          .from(rolesTable)
+          .where(eq(rolesTable.spaceId, spaceId))
+          .orderBy(desc(rolesTable.position))
+          .limit(1)
+      : [];
+    const rolePositionOffset = highestRole?.position ?? 0;
+
+    const existingRootChannels = targetSpace
+      ? await tx
+          .select({
+            id: channelsTable.id,
+            type: channelsTable.type,
+            position: channelsTable.position,
+          })
+          .from(channelsTable)
+          .where(
+            and(
+              eq(channelsTable.spaceId, spaceId),
+              isNull(channelsTable.parentId),
+            ),
+          )
+          .orderBy(asc(channelsTable.position), asc(channelsTable.id))
+      : [];
 
     onProgress("space", 1, 1);
 
@@ -441,7 +580,9 @@ async function performDiscordImport({
       );
 
     const roleIdMap = new Map<string, bigint>([[guildId, spaceId]]);
-    const createdRoles: APIRole[] = [everyoneRole];
+    const createdRoles: APIRole[] = createdSpace
+      ? [createdSpace.everyoneRole]
+      : [];
     onProgress("roles", 0, sortedRoles.length);
 
     for (const [index, role] of sortedRoles.entries()) {
@@ -457,7 +598,7 @@ async function performDiscordImport({
               : "#99aab5",
             hoist: role.hoist,
             mentionable: role.mentionable,
-            position: index + 1,
+            position: rolePositionOffset + index + 1,
             allow: mapDiscordPermissions(role.permissions),
           })
           .returning()
@@ -573,14 +714,61 @@ async function performDiscordImport({
       ),
     );
 
-    for (const [index, channel] of rootChannels.entries()) {
-      const createdChannelId = await insertImportedChannel(
+    const existingLooseChannels = existingRootChannels.filter(
+      (channel) => channel.type !== ChannelType.Category,
+    );
+    const existingCategories = existingRootChannels.filter(
+      (channel) => channel.type === ChannelType.Category,
+    );
+    const importedLooseChannels = rootChannels.filter(
+      (channel) => channel.type !== DISCORD_CATEGORY_TYPE,
+    );
+    const importedCategories = rootChannels.filter(
+      (channel) => channel.type === DISCORD_CATEGORY_TYPE,
+    );
+
+    const firstImportedLoosePosition = existingLooseChannels.length;
+    const firstExistingCategoryPosition =
+      firstImportedLoosePosition + importedLooseChannels.length;
+    const firstImportedCategoryPosition =
+      firstExistingCategoryPosition + existingCategories.length;
+
+    const movedExistingChannelIds: string[] = [];
+    const existingRootPositions = [
+      ...existingLooseChannels.map((channel, index) => ({
         channel,
-        index,
+        position: index,
+      })),
+      ...existingCategories.map((channel, index) => ({
+        channel,
+        position: firstExistingCategoryPosition + index,
+      })),
+    ].sort((first, second) => second.position - first.position);
+
+    for (const { channel, position } of existingRootPositions) {
+      if (channel.position === position) continue;
+      await tx
+        .update(channelsTable)
+        .set({ position })
+        .where(eq(channelsTable.id, channel.id));
+      movedExistingChannelIds.push(channel.id.toString());
+    }
+
+    for (const [index, channel] of importedLooseChannels.entries()) {
+      await insertImportedChannel(
+        channel,
+        firstImportedLoosePosition + index,
         null,
       );
-      if (channel.type === DISCORD_CATEGORY_TYPE)
-        categoryIdMap.set(channel.id, createdChannelId);
+    }
+
+    for (const [index, channel] of importedCategories.entries()) {
+      const createdCategoryId = await insertImportedChannel(
+        channel,
+        firstImportedCategoryPosition + index,
+        null,
+      );
+      categoryIdMap.set(channel.id, createdCategoryId);
     }
 
     for (const [discordCategoryId, createdCategoryId] of categoryIdMap) {
@@ -616,6 +804,39 @@ async function performDiscordImport({
       if (createdExpression) createdExpressions.push(createdExpression);
     }
 
+    await tx
+      .insert(spaceDiscordImportsTable)
+      .values({
+        spaceId,
+        discordGuildId: BigInt(guildId),
+        guildName: guild.name,
+        importedById: BigInt(userId),
+      })
+      .onConflictDoUpdate({
+        target: [
+          spaceDiscordImportsTable.spaceId,
+          spaceDiscordImportsTable.discordGuildId,
+        ],
+        set: {
+          guildName: guild.name,
+          importedById: BigInt(userId),
+          lastImportedAt: sql`now()`,
+        },
+      });
+
+    if (!createdSpace) {
+      return {
+        space,
+        ownerMember: null,
+        movedExistingChannelIds,
+        channels: createdChannels,
+        roles: createdRoles,
+        expressions: createdExpressions,
+        settings: null,
+        inviteCode: null,
+      };
+    }
+
     const inviteCode = Snowflake.generate().slice(-8);
     await tx.insert(invitesTable).values({
       code: inviteCode,
@@ -643,7 +864,8 @@ async function performDiscordImport({
 
     return {
       space,
-      ownerMember: { ...ownerMember, roles: ownerMemberRoles },
+      ownerMember: { ...createdSpace.ownerMember, roles: ownerMemberRoles },
+      movedExistingChannelIds,
       channels: createdChannels,
       roles: createdRoles,
       expressions: createdExpressions,
@@ -654,6 +876,67 @@ async function performDiscordImport({
 
   onProgress("finishing", 1, 1);
 
+  const importCounts = {
+    importedExpressionCount: result.expressions.length,
+    skippedExpressionCount:
+      selectedEmojis.length +
+      selectedStickers.length -
+      result.expressions.length,
+  };
+
+  for (const channel of result.channels)
+    void setCache("channel", channel.id, channel);
+  for (const expression of result.expressions)
+    void setCache("expression", expression.id, expression);
+
+  if (!result.ownerMember) {
+    await Promise.all([
+      invalidateCache("spaceHydrated", result.space.id),
+      ...result.movedExistingChannelIds.map((channelId) =>
+        deleteCache("channel", channelId),
+      ),
+    ]);
+    fireAndForgetAll([
+      {
+        label: "event:DiscordImport (existing space)",
+        run: async () => {
+          const hydratedSpace = await getSpaceHydrated(result.space.id);
+          if (hydratedSpace)
+            await emitEvent({
+              event: "SpaceUpdate",
+              space_id: result.space.id,
+              data: hydratedSpace,
+            });
+
+          const movedChannels = (
+            await Promise.all(
+              result.movedExistingChannelIds.map((channelId) =>
+                getChannel(channelId),
+              ),
+            )
+          ).filter((channel) => channel !== null);
+          if (movedChannels.length)
+            await emitEvent({
+              event: "ChannelUpdateBulk",
+              space_id: result.space.id,
+              data: movedChannels,
+            });
+
+          for (const expression of result.expressions)
+            await emitEvent({
+              event: "ExpressionCreate",
+              space_id: result.space.id,
+              data: expression,
+            });
+        },
+        meta: { spaceId: result.space.id, userId },
+      },
+    ]);
+
+    return { space: result.space, inviteCode: null, ...importCounts };
+  }
+
+  const ownerMember = result.ownerMember;
   const fullSpace: APISpace = {
     ...result.space,
     channels: result.channels.map((channel) => ({
@@ -662,17 +945,11 @@ async function performDiscordImport({
     })),
     roles: result.roles,
     expressions: result.expressions,
-    members: [result.ownerMember],
+    members: [ownerMember],
   };
 
   void setCache("space", result.space.id, result.space);
-  void setCache(
-    "spaceMember",
-    `${result.space.id}:${userId}`,
-    result.ownerMember,
-  );
-  for (const channel of result.channels)
-    void setCache("channel", channel.id, channel);
+  void setCache("spaceMember", `${result.space.id}:${userId}`, ownerMember);
   if (result.settings) void setCache("userSettings", userId, result.settings);
 
   fireAndForgetAll([
@@ -699,10 +976,6 @@ async function performDiscordImport({
   return {
     space: result.space,
     inviteCode: result.inviteCode,
-    importedExpressionCount: result.expressions.length,
-    skippedExpressionCount:
-      selectedEmojis.length +
-      selectedStickers.length -
-      result.expressions.length,
+    ...importCounts,
   };
 }
