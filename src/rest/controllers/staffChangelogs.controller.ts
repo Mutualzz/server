@@ -20,6 +20,7 @@ const toApiChangelog = (row: typeof changelogsTable.$inferSelect): APIChangelog 
   imageUrl: row.imageUrl ?? null,
   authorId: String(row.authorId),
   desktopVersion: row.desktopVersion ?? null,
+  desktopRustVersion: row.desktopRustVersion ?? null,
   mobileVersion: row.mobileVersion ?? null,
   publishedAt: row.publishedAt,
   createdAt: row.createdAt,
@@ -65,6 +66,7 @@ export default class StaffChangelogsController {
           imageUrl: body.imageUrl ?? null,
           authorId: BigInt(actor.id),
           desktopVersion: body.desktopVersion ?? null,
+          desktopRustVersion: body.desktopRustVersion ?? null,
           mobileVersion: body.mobileVersion ?? null,
         })
         .returning();

@@ -118,6 +118,7 @@ export const startTestServer = async ({ realtime = false } = {}) => {
           BOT_TOKEN: "test",
           GAME_CATALOG_SYNC: "false",
           MIN_DESKTOP_VERSION: "6.30.0",
+          MIN_DESKTOP_RUST_VERSION: "7.0.0-beta.2",
           MIN_MOBILE_VERSION: "typo",
           AWS_ENDPOINT: "http://127.0.0.1:1",
           AWS_BUCKET: "test",

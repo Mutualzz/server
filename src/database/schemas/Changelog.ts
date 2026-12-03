@@ -25,6 +25,7 @@ export const changelogsTable = pgTable(
             }),
 
         desktopVersion: text(),
+        desktopRustVersion: text(),
         mobileVersion: text(),
 
         publishedAt: timestamp({ withTimezone: true, mode: "date" })
@@ -44,6 +45,9 @@ export const changelogsTable = pgTable(
         index("changelog_author_id_idx").on(table.authorId),
         index("changelog_published_at_idx").on(table.publishedAt),
         index("changelog_desktop_version_idx").on(table.desktopVersion),
+        index("changelog_desktop_rust_version_idx").on(
+            table.desktopRustVersion,
+        ),
         index("changelog_mobile_version_idx").on(table.mobileVersion),
     ],
 );

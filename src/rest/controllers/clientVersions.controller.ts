@@ -9,6 +9,9 @@ export default class ClientVersionsController {
   static get(_req: Request, res: Response) {
     const versions: APIClientVersions = {
       desktop: { minimum: minimumVersion(process.env.MIN_DESKTOP_VERSION) },
+      desktopRust: {
+        minimum: minimumVersion(process.env.MIN_DESKTOP_RUST_VERSION),
+      },
       mobile: { minimum: minimumVersion(process.env.MIN_MOBILE_VERSION) },
     };
 

@@ -32,10 +32,11 @@ export default class ChangelogsController {
 
       const lastSeenId = settings?.lastSeenChangelogId ?? null;
 
-      const platformColumn =
-        platform === "desktop"
-          ? changelogsTable.desktopVersion
-          : changelogsTable.mobileVersion;
+      const platformColumn = {
+        desktop: changelogsTable.desktopVersion,
+        desktopRust: changelogsTable.desktopRustVersion,
+        mobile: changelogsTable.mobileVersion,
+      }[platform];
 
       const conditions = [isNotNull(platformColumn)];
       if (lastSeenId != null)
@@ -49,8 +50,11 @@ export default class ChangelogsController {
         .limit(100);
 
       const eligible = candidates.find((row) => {
-        const target =
-          platform === "desktop" ? row.desktopVersion : row.mobileVersion;
+        const target = {
+          desktop: row.desktopVersion,
+          desktopRust: row.desktopRustVersion,
+          mobile: row.mobileVersion,
+        }[platform];
         return !!target && semverGte(version, target);
       });
 

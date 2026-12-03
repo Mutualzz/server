@@ -47,7 +47,46 @@ test("minimum versions are public and ignore invalid values", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, {
     desktop: { minimum: "6.30.0" },
+    desktopRust: { minimum: "7.0.0-beta.2" },
     mobile: { minimum: null },
+  });
+});
+
+describe("unseen changelogs", () => {
+  const DESKTOP_CHANGELOG_ID = "9100";
+  const RUST_CHANGELOG_ID = "9101";
+
+  const unseen = (platform: string, version: string) =>
+    server.request(
+      "GET",
+      `/changelogs/unseen?platform=${platform}&version=${version}`,
+      { token: tokens.member },
+    );
+
+  before(async () => {
+    await server.pool.query(
+      `insert into changelogs (id, title, body, "authorId", "desktopVersion", "desktopRustVersion")
+       values ($1, 'Classic', 'body', $3, '6.30.0', null),
+              ($2, 'New app', 'body', $3, null, '7.0.0-beta.2')`,
+      [DESKTOP_CHANGELOG_ID, RUST_CHANGELOG_ID, USER_IDS.owner],
+    );
+  });
+
+  test("the Rust app only gets changelogs aimed at its own versions", async () => {
+    const rust = await unseen("desktopRust", "7.0.0-beta.3");
+    assert.equal(rust.status, 200);
+    assert.equal(rust.body?.id, RUST_CHANGELOG_ID);
+    assert.equal(rust.body?.desktopRustVersion, "7.0.0-beta.2");
+
+    const classic = await unseen("desktop", "7.0.0");
+    assert.equal(classic.status, 200);
+    assert.equal(classic.body?.id, DESKTOP_CHANGELOG_ID);
+  });
+
+  test("an older beta does not see a later beta's changelog", async () => {
+    const response = await unseen("desktopRust", "7.0.0-beta.1");
+    assert.equal(response.status, 200);
+    assert.equal(response.body, null);
   });
 });
 
