@@ -22,3 +22,4 @@ export * from "./BridgeServers";
 export * from "./ServerSettings";
 export * from "./VoiceRooms";
 export * from "./Remote";
+export * from "./BridgeRemote";

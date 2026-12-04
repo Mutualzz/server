@@ -291,31 +291,31 @@ export const AppBridgePeer = {
     LocalBridgePeer.stop();
   },
   addOutsider: remoteVoid(
-    "realtime",
+    "bridge",
     "bridge.addOutsider",
     (bridgeId: string, userId: string) => {
       LocalBridgePeer.addOutsider(bridgeId, userId);
     },
   ),
   emitBridgeServersUpdate: remoteVoid(
-    "realtime",
+    "bridge",
     "bridge.emitBridgeServersUpdate",
     (...args: Parameters<typeof LocalBridgePeer.emitBridgeServersUpdate>) => {
       LocalBridgePeer.emitBridgeServersUpdate(...args);
     },
   ),
   emitBridgeUpdate: remoteVoid(
-    "realtime",
+    "bridge",
     "bridge.emitBridgeUpdate",
     (...args: Parameters<typeof LocalBridgePeer.emitBridgeUpdate>) => {
       LocalBridgePeer.emitBridgeUpdate(...args);
     },
   ),
-  reloadBridges: remoteVoid("realtime", "bridge.reloadBridges", () =>
+  reloadBridges: remoteVoid("bridge", "bridge.reloadBridges", () =>
     LocalBridgePeer.reloadBridges(),
   ),
   removeOutsider: remoteVoid(
-    "realtime",
+    "bridge",
     "bridge.removeOutsider",
     (bridgeId: string, userId: string) => {
       LocalBridgePeer.removeOutsider(bridgeId, userId);

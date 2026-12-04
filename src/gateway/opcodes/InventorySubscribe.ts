@@ -5,13 +5,11 @@ import {
   minecraftLinksTable,
 } from "@mutualzz/database";
 import {
-  addInventoryViewer,
+  BridgeRemote,
   bridgeRoleForUser,
   isBridgeMember,
+  MinecraftRemote,
   pendingEditsForPlayer,
-  playersForBridge,
-  removeInventoryViewer,
-  requestInventoryWatch,
   serializeInventoryEdit,
 } from "@mutualzz/minecraft";
 import type { GatewayPayload } from "@mutualzz/types";
@@ -57,12 +55,22 @@ export async function onInventorySubscribe(
 
   if (!(await canViewInventory(this.userId, bridgeId, minecraftUuid))) return;
 
-  addInventoryViewer(bridgeId, minecraftUuid, this.sessionId, this.userId);
+  await BridgeRemote.addInventoryViewer(
+    bridgeId,
+    minecraftUuid,
+    this.sessionId,
+    this.userId,
+  );
 
-  const online = playersForBridge(bridgeId).find(
+  const online = (await MinecraftRemote.playersForBridge(bridgeId)).find(
     (player) => player.uuid.toLowerCase() === minecraftUuid,
   );
-  if (online) requestInventoryWatch(bridgeId, online.serverId, minecraftUuid);
+  if (online)
+    await BridgeRemote.requestInventoryWatch(
+      bridgeId,
+      online.serverId,
+      minecraftUuid,
+    );
 
   const [edits, editableServers] = await Promise.all([
     pendingEditsForPlayer(BigInt(bridgeId), minecraftUuid),
@@ -93,7 +101,7 @@ export async function onInventoryUnsubscribe(
 ) {
   const parsed = gatewayInventorySubscribePayload.safeParse(d);
   if (!parsed.success) return;
-  removeInventoryViewer(
+  await BridgeRemote.removeInventoryViewer(
     parsed.data.bridgeId,
     parsed.data.minecraftUuid,
     this.sessionId,

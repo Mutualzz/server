@@ -6,8 +6,18 @@ import { redis } from "./Redis";
 
 const logger = new Logger({ tag: "Services" });
 
-export const SERVICE_NAMES = ["rest", "realtime", "cdn", "bot"] as const;
+export const SERVICE_NAMES = [
+  "rest",
+  "gateway",
+  "bridge",
+  "cdn",
+  "bot",
+] as const;
 export type ServiceName = (typeof SERVICE_NAMES)[number];
+
+const SERVICE_ALIASES: Record<string, ServiceName[]> = {
+  realtime: ["gateway", "bridge"],
+};
 
 type RemoteFunction = (...args: any[]) => unknown;
 
@@ -42,7 +52,8 @@ const parseServices = (): ReadonlySet<ServiceName> => {
   const requested = (process.env.SERVICES ?? "")
     .split(",")
     .map((name) => name.trim().toLowerCase())
-    .filter(Boolean);
+    .filter(Boolean)
+    .flatMap((name) => SERVICE_ALIASES[name] ?? [name]);
   if (requested.length === 0) return new Set(SERVICE_NAMES);
 
   const unknown = requested.filter(
@@ -50,7 +61,7 @@ const parseServices = (): ReadonlySet<ServiceName> => {
   );
   if (unknown.length > 0)
     throw new Error(
-      `Unknown SERVICES: ${unknown.join(", ")} (expected ${SERVICE_NAMES.join(", ")})`,
+      `Unknown SERVICES: ${unknown.join(", ")} (expected ${SERVICE_NAMES.join(", ")} or realtime)`,
     );
 
   return new Set(requested as ServiceName[]);

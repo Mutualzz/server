@@ -12,10 +12,15 @@ services:
     environment:
       SERVICES: rest
 
-  realtime:
+  gateway:
     <<: *server
     environment:
-      SERVICES: realtime
+      SERVICES: gateway
+
+  bridge:
+    <<: *server
+    environment:
+      SERVICES: bridge
 
   cdn:
     <<: *server

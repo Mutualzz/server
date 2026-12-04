@@ -1,5 +1,5 @@
 import { DiscordRemote } from "@mutualzz/bot/bridge/DiscordRemote";
-import { removeBridgeServer } from "@mutualzz/minecraft";
+import { BridgeRemote } from "@mutualzz/minecraft";
 import type { GatewayPayload } from "@mutualzz/types";
 import { gatewayBridgeServerRemovePayload } from "@mutualzz/validators";
 import type { WebSocket } from "../util/WebSocket";
@@ -28,7 +28,7 @@ export async function onBridgeServerRemove(
     nonce,
     bridgeId,
     async (_userId, bridge) => {
-      await removeBridgeServer(bridge.id, serverId);
+      await BridgeRemote.removeServer(bridge.id.toString(), serverId);
       void DiscordRemote.reloadBindings();
       return { ok: true, serverId };
     },

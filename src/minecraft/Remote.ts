@@ -14,13 +14,13 @@ import { pushVoiceRooms } from "./VoiceRooms";
 
 export const MinecraftRemote = {
   connectedServerIds: remote(
-    "realtime",
+    "bridge",
     "minecraft.connectedServerIds",
     (bridgeId: string) => connectedServerIds(bridgeId),
     { fallback: () => [] },
   ),
   disconnectBridgeSessions: remoteVoid(
-    "realtime",
+    "bridge",
     "minecraft.disconnectBridgeSessions",
     (
       bridgeId: string,
@@ -32,19 +32,19 @@ export const MinecraftRemote = {
     },
   ),
   findOnlineBridgesForUuid: remote(
-    "realtime",
+    "bridge",
     "minecraft.findOnlineBridgesForUuid",
     (uuid: string) => findOnlineBridgesForUuid(uuid),
     { fallback: () => [] },
   ),
   isBridgeOnline: remote(
-    "realtime",
+    "bridge",
     "minecraft.isBridgeOnline",
     (bridgeId: string) => isBridgeOnline(bridgeId),
     { fallback: () => false },
   ),
   moderateOnServers: remote(
-    "realtime",
+    "bridge",
     "minecraft.moderateOnServers",
     (
       bridgeId: string,
@@ -55,30 +55,30 @@ export const MinecraftRemote = {
     { fallback: () => [] },
   ),
   moderationServerIds: remote(
-    "realtime",
+    "bridge",
     "minecraft.moderationServerIds",
     (bridgeId: string) => moderationServerIds(bridgeId),
     { fallback: () => [] },
   ),
   playersForBridge: remote(
-    "realtime",
+    "bridge",
     "minecraft.playersForBridge",
     (bridgeId: string) => playersForBridge(bridgeId),
     { fallback: () => [] },
   ),
   pushVoiceRooms: remoteVoid(
-    "realtime",
+    "bridge",
     "minecraft.pushVoiceRooms",
     (bridgeId: string, serverId: string) => pushVoiceRooms(bridgeId, serverId),
   ),
   resolvePlayerName: remote(
-    "realtime",
+    "bridge",
     "minecraft.resolvePlayerName",
     (bridgeId: string, minecraftUuid: string) =>
       resolvePlayerName(bridgeId, minecraftUuid),
   ),
   serverStatusesForBridge: remote(
-    "realtime",
+    "bridge",
     "minecraft.serverStatusesForBridge",
     (bridgeId: string) => serverStatusesForBridge(bridgeId),
     { fallback: () => [] },

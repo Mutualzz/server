@@ -5,7 +5,7 @@ import { RESUME_WINDOW_MS } from "./Constants";
 import { clearSessionBuffer, touchSessionBuffer } from "./SessionEventBuffer";
 import { revokeSession, saveSession, flushSessionSeq } from "./Session";
 import type { WebSocket } from "./WebSocket";
-import { removeSessionInventoryViewers } from "../../minecraft/InventoryViewers.ts";
+import { BridgeRemote } from "../../minecraft/BridgeRemote.ts";
 import { MemberListRegistry } from "../memberList/MemberListRegistry.ts";
 
 interface SessionEntry {
@@ -21,7 +21,8 @@ const sessions = new Map<string, SessionEntry>();
 
 function teardownListeners(ws: WebSocket) {
   try {
-    if (ws.sessionId) removeSessionInventoryViewers(ws.sessionId);
+    if (ws.sessionId)
+      void BridgeRemote.removeSessionInventoryViewers(ws.sessionId);
 
     Object.values(ws.events ?? {}).forEach((cancel) => cancel?.());
     Object.values(ws.userSubscriptions ?? {}).forEach((cancel) => cancel());

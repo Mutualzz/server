@@ -385,7 +385,7 @@ export class PresenceStore {
     const missingUserIds: Snowflake[] = [];
 
     for (const userId of userIds) {
-      const local = hostsService("realtime")
+      const local = hostsService("gateway")
         ? this.entries.get(userId)
         : undefined;
       if (local && local.expiresAt > now) presences.set(userId, local.presence);
@@ -424,7 +424,7 @@ export class PresenceStore {
       const parsed = JSON.parse(raw) as PresencePayload;
       if (!parsed) return null;
 
-      if (hostsService("realtime"))
+      if (hostsService("gateway"))
         this.entries.set(userId, {
           presence: parsed,
           expiresAt: now + this.ttlMs,

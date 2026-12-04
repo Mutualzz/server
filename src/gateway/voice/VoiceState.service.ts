@@ -36,16 +36,13 @@ import {
   MinecraftVoicePeers,
   setMinecraftVoicePeerLocalMuted,
 } from "../../minecraft/voice/MinecraftVoicePeers.ts";
+import { MinecraftVoiceRemote } from "../../minecraft/voice/MinecraftVoiceRemote.ts";
 import {
   getMinecraftVoicePeerLocation,
   mintMinecraftAudioToken,
   revokeMinecraftAudioTokenForUser,
 } from "../../minecraft/voice/audioTokens.ts";
-import { findOnlinePlayer } from "../../minecraft/OnlinePlayers.ts";
-import {
-  sessionsForBridge,
-  sendToSocket,
-} from "../../minecraft/SessionRegistry.ts";
+import { BridgeRemote } from "../../minecraft/BridgeRemote.ts";
 
 const isEffectivelyMuted = (state: VoiceState) =>
   state.selfMute || state.selfDeaf || state.spaceMute || state.spaceDeaf;
@@ -953,9 +950,10 @@ export class VoiceStateService {
     try {
       // Always apply — even when Redis already matched — so a stale paused
       // producer cannot leave the MC peer silently muted.
-      MinecraftVoicePeers.get(String(userId))?.setLocalMuted(
+      void setMinecraftVoicePeerLocalMuted(
+        String(userId),
         isEffectivelyMuted(next),
-      );
+      ).catch(() => undefined);
     } catch {
       // ignore
     }
@@ -1097,7 +1095,7 @@ export class VoiceStateService {
       }
 
       try {
-        await MinecraftVoicePeers.join({
+        await MinecraftVoiceRemote.join({
           userId: String(targetUserId),
           minecraftUuid,
           voiceEndpoint,
@@ -1108,9 +1106,10 @@ export class VoiceStateService {
           channelId: String(channelId),
         });
 
-        MinecraftVoicePeers.get(String(targetUserId))?.setLocalMuted(
+        void setMinecraftVoicePeerLocalMuted(
+          String(targetUserId),
           isEffectivelyMuted(next),
-        );
+        ).catch(() => undefined);
 
         const audio = await mintMinecraftAudioToken({
           userId: String(targetUserId),
@@ -1118,35 +1117,25 @@ export class VoiceStateService {
           minecraftUuid,
         });
 
-        const found = findOnlinePlayer(minecraftUuid);
         const channel = await db.query.channelsTable.findFirst({
           where: eq(channelsTable.id, BigInt(channelId)),
         });
-        if (found) {
-          for (const minecraftSession of sessionsForBridge(found.bridgeId)) {
-            if (minecraftSession.serverId !== found.player.serverId) continue;
-            sendToSocket(minecraftSession.socket, {
-              op: "dispatch",
-              t: "VOICE_RESULT",
-              d: {
-                action: "join",
-                ok: true,
-                uuid: minecraftUuid,
-                message: channel?.name
-                  ? `Moved to #${channel.name}`
-                  : "Moved to Mutualzz voice",
-                userId: String(targetUserId),
-                spaceId: String(spaceId),
-                channelId: String(channelId),
-                channelName: channel?.name ?? "",
-                room: String(channelId),
-                roomId,
-                audioWsUrl: audio.audioWsUrl,
-                audioToken: audio.token,
-              },
-            });
-          }
-        }
+        await BridgeRemote.sendVoiceResult(minecraftUuid, {
+          action: "join",
+          ok: true,
+          uuid: minecraftUuid,
+          message: channel?.name
+            ? `Moved to #${channel.name}`
+            : "Moved to Mutualzz voice",
+          userId: String(targetUserId),
+          spaceId: String(spaceId),
+          channelId: String(channelId),
+          channelName: channel?.name ?? "",
+          room: String(channelId),
+          roomId,
+          audioWsUrl: audio.audioWsUrl,
+          audioToken: audio.token,
+        });
       } catch (err) {
         logger.error(
           "Failed to rejoin Minecraft voice peer after moderator move",

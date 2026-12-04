@@ -6,33 +6,33 @@ import { VoiceStateService } from "./voice/VoiceState.service";
 
 export const VoiceRemote = {
   applyMemberVoiceModeration: remoteVoid(
-    "realtime",
+    "gateway",
     "voice.applyMemberVoiceModeration",
     (
       ...args: Parameters<typeof VoiceStateService.applyMemberVoiceModeration>
     ) => VoiceStateService.applyMemberVoiceModeration(...args),
   ),
   kickChannelFromVoice: remoteVoid(
-    "realtime",
+    "gateway",
     "voice.kickChannelFromVoice",
     (...args: Parameters<typeof VoiceStateService.kickChannelFromVoice>) =>
       VoiceStateService.kickChannelFromVoice(...args),
   ),
   kickMemberFromVoice: remote(
-    "realtime",
+    "gateway",
     "voice.kickMemberFromVoice",
     (...args: Parameters<typeof VoiceStateService.kickMemberFromVoice>) =>
       VoiceStateService.kickMemberFromVoice(...args),
     { fallback: () => false },
   ),
   moveMemberToVoiceChannel: remote(
-    "realtime",
+    "gateway",
     "voice.moveMemberToVoiceChannel",
     (...args: Parameters<typeof VoiceStateService.moveMemberToVoiceChannel>) =>
       VoiceStateService.moveMemberToVoiceChannel(...args),
   ),
   scheduleVoiceRecheck: remoteVoid(
-    "realtime",
+    "gateway",
     "voice.scheduleVoiceRecheck",
     (spaceId: string) => {
       scheduleVoiceRecheck(spaceId);
@@ -42,19 +42,19 @@ export const VoiceRemote = {
 
 export const CallRemote = {
   detachUserFromCall: remoteVoid(
-    "realtime",
+    "gateway",
     "call.detachUserFromCall",
     (...args: Parameters<typeof CallService.detachUserFromCall>) =>
       CallService.detachUserFromCall(...args),
   ),
   endCallForChannel: remoteVoid(
-    "realtime",
+    "gateway",
     "call.endCallForChannel",
     (...args: Parameters<typeof CallService.endCallForChannel>) =>
       CallService.endCallForChannel(...args),
   ),
   notifyUserOfActiveCall: remoteVoid(
-    "realtime",
+    "gateway",
     "call.notifyUserOfActiveCall",
     (...args: Parameters<typeof CallService.notifyUserOfActiveCall>) =>
       CallService.notifyUserOfActiveCall(...args),
@@ -63,13 +63,13 @@ export const CallRemote = {
 
 export const PresenceRemote = {
   clearAllMinecraftBridgeActivities: remoteVoid(
-    "realtime",
+    "gateway",
     "presence.clearAllMinecraftBridgeActivities",
     (userId: string) =>
       PresenceService.clearAllMinecraftBridgeActivities(userId),
   ),
   setMinecraftBridgeActivity: remoteVoid(
-    "realtime",
+    "gateway",
     "presence.setMinecraftBridgeActivity",
     (...args: Parameters<typeof PresenceService.setMinecraftBridgeActivity>) =>
       PresenceService.setMinecraftBridgeActivity(...args),

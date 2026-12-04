@@ -1,31 +1,32 @@
 import { startCacheSync, stopCacheSync } from "@mutualzz/cache";
-import {
-    closeDatabase,
-    startDatabase,
-} from "@mutualzz/database";
+import { closeDatabase, startDatabase } from "@mutualzz/database";
 import { Logger } from "@mutualzz/logger";
 import {
-    ensureEventStream,
-    hostsService,
-    RabbitMQ,
-    SERVICE_NAMES,
-    type ServiceName,
-    settleBackgroundTasks,
-    startServiceCalls,
-    stopServiceCalls,
-    withTimeout,
+  ensureEventStream,
+  hostsService,
+  RabbitMQ,
+  redis,
+  Snowflake,
+  SERVICE_NAMES,
+  type ServiceName,
+  settleBackgroundTasks,
+  startServiceCalls,
+  stopServiceCalls,
+  withTimeout,
 } from "@mutualzz/util";
 
 const logger = new Logger({
-    tag: "Bundle",
+  tag: "Bundle",
 });
 
 interface RunningService {
-    start: () => Promise<unknown>;
-    stop: () => unknown;
+  start: () => Promise<unknown>;
+  stop: () => unknown;
 }
 
 const SHUTDOWN_TIMEOUT_MS = 9_000;
+const SNOWFLAKE_COUNTER_KEY = "snowflake:processCounter";
+const SNOWFLAKE_PROCESS_NUMBERS = 1024;
 const BACKGROUND_TASK_WAIT_MS = 1_500;
 const REALTIME_STOP_WAIT_MS = 2_000;
 
@@ -33,137 +34,145 @@ const running = new Map<ServiceName, RunningService>();
 let shuttingDown = false;
 
 process.on("unhandledRejection", (reason) => {
-    logger.error("Unhandled rejection", reason);
+  logger.error("Unhandled rejection", reason);
 });
 
 const stopService = async (name: ServiceName) => {
-    try {
-        await running.get(name)?.stop();
-    } catch (error) {
-        logger.error(`Failed to stop ${name}`, error);
-    }
+  try {
+    await running.get(name)?.stop();
+  } catch (error) {
+    logger.error(`Failed to stop ${name}`, error);
+  }
 };
 
 async function shutdown(signal: string) {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  if (shuttingDown) return;
+  shuttingDown = true;
 
-    logger.warn(`Shutting down due to ${signal}`);
-    setTimeout(() => {
-        logger.error("Shutdown took too long, exiting");
-        process.exit(1);
-    }, SHUTDOWN_TIMEOUT_MS);
+  logger.warn(`Shutting down due to ${signal}`);
+  setTimeout(() => {
+    logger.error("Shutdown took too long, exiting");
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
 
-    await Promise.all([
-        stopService("rest"),
-        stopService("cdn"),
-        stopService("bot"),
-    ]);
-    await withTimeout(settleBackgroundTasks(), BACKGROUND_TASK_WAIT_MS).catch(
-        () => {
-            logger.warn("Some background tasks did not finish");
-        },
-    );
-    await withTimeout(stopService("realtime"), REALTIME_STOP_WAIT_MS).catch(
-        () => {
-            logger.warn("Realtime did not stop in time");
-        },
-    );
+  await Promise.all([
+    stopService("rest"),
+    stopService("cdn"),
+    stopService("bot"),
+  ]);
+  await withTimeout(settleBackgroundTasks(), BACKGROUND_TASK_WAIT_MS).catch(
+    () => {
+      logger.warn("Some background tasks did not finish");
+    },
+  );
+  await withTimeout(
+    Promise.all([stopService("gateway"), stopService("bridge")]),
+    REALTIME_STOP_WAIT_MS,
+  ).catch(() => {
+    logger.warn("Realtime did not stop in time");
+  });
 
-    await Promise.allSettled([RabbitMQ.close(), closeDatabase()]);
-    stopServiceCalls();
-    stopCacheSync();
-    process.exit(0);
+  await Promise.allSettled([RabbitMQ.close(), closeDatabase()]);
+  stopServiceCalls();
+  stopCacheSync();
+  process.exit(0);
 }
 
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 process.on("SIGINT", () => void shutdown("SIGINT"));
 
 async function loadRest(): Promise<RunningService> {
-    const REST = await import("@mutualzz/rest");
-    await import("../bot/bridge/DiscordRemote");
-    const { startGameCatalogSyncSchedule } = await import(
-        "../util/GameCatalogSync.ts"
-    );
-    const { startPendingProfileAssetSweep } = await import(
-        "../util/profileAssetPending.ts"
-    );
-    const server = new REST.Server();
+  const REST = await import("@mutualzz/rest");
+  await import("../bot/bridge/DiscordRemote");
+  const { startGameCatalogSyncSchedule } =
+    await import("../util/GameCatalogSync.ts");
+  const { startPendingProfileAssetSweep } =
+    await import("../util/profileAssetPending.ts");
+  const server = new REST.Server();
 
-    return {
-        start: async () => {
-            await server.start();
-            startGameCatalogSyncSchedule();
-            startPendingProfileAssetSweep();
-        },
-        stop: () => server.stop(),
-    };
+  return {
+    start: async () => {
+      await server.start();
+      startGameCatalogSyncSchedule();
+      startPendingProfileAssetSweep();
+    },
+    stop: () => server.stop(),
+  };
 }
 
-async function loadRealtime(): Promise<RunningService> {
-    const Gateway = await import("@mutualzz/gateway");
-    const { AppBridgePeer, MinecraftBridgeServer } = await import(
-        "@mutualzz/minecraft"
-    );
-    const gateway = new Gateway.Server();
-    const minecraftBridge = new MinecraftBridgeServer();
+async function loadGateway(): Promise<RunningService> {
+  const Gateway = await import("@mutualzz/gateway");
+  const gateway = new Gateway.Server();
 
-    return {
-        start: async () => {
-            await Promise.all([gateway.start(), minecraftBridge.start()]);
-            await AppBridgePeer.start();
-        },
-        stop: async () => {
-            AppBridgePeer.stop();
-            await Promise.all([gateway.stop(), minecraftBridge.stop()]);
-        },
-    };
+  return { start: () => gateway.start(), stop: () => gateway.stop() };
+}
+
+async function loadBridge(): Promise<RunningService> {
+  const { AppBridgePeer, MinecraftBridgeServer } =
+    await import("@mutualzz/minecraft");
+  const minecraftBridge = new MinecraftBridgeServer();
+
+  return {
+    start: async () => {
+      await minecraftBridge.start();
+      await AppBridgePeer.start();
+    },
+    stop: async () => {
+      AppBridgePeer.stop();
+      await minecraftBridge.stop();
+    },
+  };
 }
 
 async function loadCdn(): Promise<RunningService> {
-    const CDN = await import("@mutualzz/cdn");
-    const server = new CDN.Server();
+  const CDN = await import("@mutualzz/cdn");
+  const server = new CDN.Server();
 
-    return { start: () => server.start(), stop: () => server.stop() };
+  return { start: () => server.start(), stop: () => server.stop() };
 }
 
 async function loadBot(): Promise<RunningService> {
-    await import("../bot/bridge/DiscordRemote");
-    const { BotClient } = await import("../bot/Client");
-    const client = new BotClient();
+  await import("../bot/bridge/DiscordRemote");
+  const { BotClient } = await import("../bot/Client");
+  const client = new BotClient();
 
-    return { start: () => client.login(), stop: () => client.destroy() };
+  return { start: () => client.login(), stop: () => client.destroy() };
 }
 
 const loaders = {
-    rest: loadRest,
-    realtime: loadRealtime,
-    cdn: loadCdn,
-    bot: loadBot,
+  rest: loadRest,
+  gateway: loadGateway,
+  bridge: loadBridge,
+  cdn: loadCdn,
+  bot: loadBot,
 };
 
 async function main() {
-    const names = SERVICE_NAMES.filter(hostsService);
-    logger.info(`Starting ${names.join(", ")}`);
+  const names = SERVICE_NAMES.filter(hostsService);
+  logger.info(`Starting ${names.join(", ")}`);
 
-    await startDatabase();
-    await Promise.all([startCacheSync(), startServiceCalls()]);
+  await startDatabase();
+  Snowflake.setProcessNumber(
+    (await redis.incr(SNOWFLAKE_COUNTER_KEY)) % SNOWFLAKE_PROCESS_NUMBERS,
+  );
+  await Promise.all([startCacheSync(), startServiceCalls()]);
 
-    const needsEvents = names.some((name) => name !== "cdn");
-    const listensToEvents = hostsService("realtime") || hostsService("bot");
+  const needsEvents = names.some((name) => name !== "cdn");
+  const listensToEvents =
+    hostsService("gateway") || hostsService("bridge") || hostsService("bot");
 
-    for (const name of names) running.set(name, await loaders[name]());
+  for (const name of names) running.set(name, await loaders[name]());
 
-    await Promise.all([
-        needsEvents &&
-            RabbitMQ.init().then(async () => {
-                if (listensToEvents) await ensureEventStream();
-            }),
-        ...[...running.values()].map((service) => service.start()),
-    ]);
+  await Promise.all([
+    needsEvents &&
+      RabbitMQ.init().then(async () => {
+        if (listensToEvents) await ensureEventStream();
+      }),
+    ...[...running.values()].map((service) => service.start()),
+  ]);
 }
 
 main().catch((error) => {
-    logger.error("Error starting server", error);
-    process.exit(1);
+  logger.error("Error starting server", error);
+  process.exit(1);
 });

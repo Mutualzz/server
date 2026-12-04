@@ -10,6 +10,11 @@ export class Snowflake {
     static processId = BigInt(serviceIndex % 31); // max 31
     static workerId = BigInt(0 % 31); // max 31
 
+    static setProcessNumber(processNumber: number) {
+        Snowflake.processId = BigInt((processNumber >> 5) % 32);
+        Snowflake.workerId = BigInt(processNumber % 32);
+    }
+
     constructor() {
         throw new Error(
             `The ${this.constructor.name} class may not be instantiated.`,

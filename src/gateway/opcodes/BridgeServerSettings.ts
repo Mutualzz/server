@@ -1,4 +1,4 @@
-import { updateServerSettings } from "@mutualzz/minecraft";
+import { BridgeRemote } from "@mutualzz/minecraft";
 import type { GatewayPayload } from "@mutualzz/types";
 import { gatewayBridgeServerSettingsPayload } from "@mutualzz/validators";
 import type { WebSocket } from "../util/WebSocket";
@@ -27,7 +27,11 @@ export async function onBridgeServerSettings(
     nonce,
     bridgeId,
     async (_userId, bridge) => {
-      const settings = await updateServerSettings(bridge.id, serverId, patch);
+      const settings = await BridgeRemote.updateServerSettings(
+        bridge.id.toString(),
+        serverId,
+        patch,
+      );
       if (!settings)
         return {
           ok: false,

@@ -1,11 +1,10 @@
 import { bridgesTable, db } from "@mutualzz/database";
 import {
+  BridgeRemote,
   bridgeRoleForUser,
-  cancelInventoryEdit,
-  createInventoryEdit,
   InventoryEditError,
   isBridgeMember,
-  serializeInventoryEdit,
+  unwrapInventoryResult,
 } from "@mutualzz/minecraft";
 import type { GatewayPayload } from "@mutualzz/types";
 import {
@@ -81,14 +80,16 @@ export async function onInventoryEdit(this: WebSocket, { d }: GatewayPayload) {
   const { nonce, bridgeId, minecraftUuid, serverId, op } = parsed.data;
 
   await runAsAdmin(this, nonce, bridgeId, async (userId) => {
-    const edit = await createInventoryEdit({
-      bridgeId: BigInt(bridgeId),
-      serverId,
-      minecraftUuid,
-      op,
-      createdById: BigInt(userId),
-    });
-    return { edit: serializeInventoryEdit(edit) };
+    const edit = unwrapInventoryResult(
+      await BridgeRemote.createInventoryEdit({
+        bridgeId,
+        serverId,
+        minecraftUuid,
+        op,
+        createdById: userId,
+      }),
+    );
+    return { edit };
   });
 }
 
@@ -101,6 +102,8 @@ export async function onInventoryEditCancel(
   const { nonce, bridgeId, editId } = parsed.data;
 
   await runAsAdmin(this, nonce, bridgeId, async () => ({
-    cancelled: await cancelInventoryEdit(BigInt(bridgeId), BigInt(editId)),
+    cancelled: unwrapInventoryResult(
+      await BridgeRemote.cancelInventoryEdit(bridgeId, editId),
+    ),
   }));
 }
