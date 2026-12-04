@@ -16,7 +16,7 @@ import { LRUCache } from "lru-cache";
 
 // [START] Auth User Caches
 export const authUserLRU = new LRUCache<string, APIPrivateUser>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 5,
   forEach: (value: any) => {
     delete value.hash;
@@ -53,12 +53,12 @@ export const channelsLRU = new LRUCache<string, APIChannel[]>({
 });
 
 export const channelLRU = new LRUCache<string, APIChannel>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60,
 });
 
 export const channelRecipientLRU = new LRUCache<string, boolean>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60,
 });
 
@@ -91,7 +91,7 @@ export const spaceMembersLRU = new LRUCache<string, APISpaceMember[]>({
 });
 
 export const spaceMemberLRU = new LRUCache<string, APISpaceMember>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60,
 });
 
@@ -131,7 +131,7 @@ export const messageLRU = new LRUCache<string, APIMessage>({
 
 // [START] User Caches
 export const userLRU = new LRUCache<string, APIUser>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 5,
   forEach: (value: any) => {
     delete value.hash;
@@ -149,7 +149,7 @@ export const usersLRU = new LRUCache<string, APIUser[]>({
 });
 
 export const userSettingsLRU = new LRUCache<string, APIUserSettings>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 5,
 });
 
@@ -174,7 +174,7 @@ export const rolesLRU = new LRUCache<string, APIRole[]>({
 });
 
 export const roleLRU = new LRUCache<string, APIRole>({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 3,
 });
 // [END] Roles Cache
@@ -184,7 +184,7 @@ export const memberRolesLRU = new LRUCache<
   string,
   Pick<APIRole, "id" | "allow" | "deny" | "flags" | "position">[]
 >({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 5,
 });
 
@@ -192,7 +192,7 @@ export const everyoneRoleLRU = new LRUCache<
   string,
   Pick<APIRole, "id" | "allow" | "deny" | "flags" | "position">
 >({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 5,
 });
 
@@ -200,7 +200,7 @@ export const channelOverwritesLRU = new LRUCache<
   string,
   Pick<APIChannelPermissionOverwrite, "roleId" | "userId" | "allow" | "deny">[]
 >({
-  max: 1000,
+  max: 10_000,
   ttl: 1000 * 60 * 5,
 });
 

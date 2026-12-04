@@ -12,6 +12,7 @@ RUN pnpm build:server
 
 FROM base AS deploy
 ENV NODE_ENV=production
+ENV UV_THREADPOOL_SIZE=16
 WORKDIR /app
 COPY --from=build /app /app
 
