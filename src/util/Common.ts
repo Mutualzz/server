@@ -320,9 +320,7 @@ export const fetchTenorMetadata = async (
       };
     }
 
-    const metadata = await fetchLinkMetadata(url).catch(
-      () => null,
-    );
+    const metadata = await fetchLinkMetadata(url).catch(() => null);
     if (!metadata) return null;
 
     const media =
@@ -363,9 +361,7 @@ export const fetchGiphyMetadata = async (
       };
     }
 
-    const metadata = await fetchLinkMetadata(url).catch(
-      () => null,
-    );
+    const metadata = await fetchLinkMetadata(url).catch(() => null);
     if (!metadata) return null;
 
     const media =
@@ -413,9 +409,7 @@ export const fetchImgurMetadata = async (
       };
     }
 
-    const metadata = await fetchLinkMetadata(url).catch(
-      () => null,
-    );
+    const metadata = await fetchLinkMetadata(url).catch(() => null);
     if (!metadata) return null;
 
     const media =
@@ -839,19 +833,22 @@ export const buildEmbed = async (
 };
 
 const appUrlPattern =
-  /^https:\/\/mutualzz\.com\/(?:spaces\/\d+(?:\/\d+){0,2}|@me\/\d+\/\d+|feed\/posts\/\d+|users\/[A-Za-z0-9._%]+\/?(?:\?spaceId=\d+)?)\/?$/;
+  /^https:\/\/mutualzz\.com\/(?:spaces\/\d+(?:\/\d+){0,2}|@me\/\d+\/\d+|feed\/posts\/\d+|changelogs\/\d+|users\/[A-Za-z0-9._%]+\/?(?:\?spaceId=\d+)?)\/?$/;
+
+const inviteUrlPattern =
+  /^https?:\/\/(?:www\.)?mutualzz\.com\/invite\/[A-Za-z0-9_-]{3,}\/?$/i;
 
 export const buildEmbeds = async (content: string) => {
   const urls = getUrls(content)
-    .filter(({ url }) => !appUrlPattern.test(url))
+    .filter(
+      ({ url }) => !appUrlPattern.test(url) && !inviteUrlPattern.test(url),
+    )
     .slice(0, 5); // Limit to first 5 URLs
 
-  const embeds: APIMessageEmbed[] = [];
-  for (const { url, spoiler } of urls) {
-    const embed = await buildEmbed(url, spoiler);
-    if (embed) embeds.push(embed);
-  }
-  return embeds;
+  const embeds = await Promise.all(
+    urls.map(({ url, spoiler }) => buildEmbed(url, spoiler).catch(() => null)),
+  );
+  return embeds.filter((embed): embed is APIMessageEmbed => embed !== null);
 };
 
 export const generateHash = (buffer: Uint8Array, animated = false) => {

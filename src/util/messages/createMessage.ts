@@ -327,12 +327,13 @@ export async function createMessage(input: CreateMessageInput) {
       spoiler: gif.spoiler,
     }));
 
-  const { codedLinks: hydratedCodedLinks, content: messageContent } =
-    await resolveMessageCodedLinks(sanitizedContent, codedLinks);
+  const hydratedCodedLinks = await resolveMessageCodedLinks(
+    sanitizedContent,
+    codedLinks,
+  );
 
-  const contentEmbeds = effectiveCanEmbed
-    ? await buildEmbeds(messageContent || "")
-    : [];
+  const linkPreviewContent =
+    effectiveCanEmbed && sanitizedContent ? sanitizedContent : null;
 
   const postEmbeds: APIMessageEmbed[] = [];
   if (sharedPostId) {
@@ -361,7 +362,7 @@ export async function createMessage(input: CreateMessageInput) {
     }
   }
 
-  const embeds = [...contentEmbeds, ...gifEmbeds, ...postEmbeds];
+  const embeds = [...gifEmbeds, ...postEmbeds];
 
   let repliedTo: APIMessage | null = null;
   if (repliedToId)
@@ -383,7 +384,7 @@ export async function createMessage(input: CreateMessageInput) {
         nonce: nonce ? BigInt(nonce) : undefined,
         channelId: BigInt(channel.id),
         spaceId: channel.spaceId ? BigInt(channel.spaceId) : undefined,
-        content: messageContent,
+        content: sanitizedContent,
         embeds,
         codedLinks: hydratedCodedLinks,
         attachments,
@@ -471,15 +472,47 @@ export async function createMessage(input: CreateMessageInput) {
     repliedTo,
   };
 
+  const addLinkPreviews = async (sent: typeof message, content: string) => {
+    const linkEmbeds = await buildEmbeds(content);
+    if (linkEmbeds.length === 0) return;
+
+    const embedsWithPreviews = [...linkEmbeds, ...embeds];
+    const [updated] = await db
+      .update(messagesTable)
+      .set({ embeds: embedsWithPreviews })
+      .where(
+        and(
+          eq(messagesTable.id, BigInt(sent.id)),
+          eq(messagesTable.content, content),
+        ),
+      )
+      .returning({ id: messagesTable.id });
+    if (!updated) return;
+
+    const withPreviews = { ...sent, embeds: embedsWithPreviews };
+    await Promise.all([
+      emitEvent({
+        event: "MessageUpdate",
+        channel_id: channel.id,
+        data: withPreviews,
+      }),
+      setCache("message", sent.id, withPreviews),
+      invalidateCache("messages", channel.id),
+    ]);
+  };
+
   fireAndForgetAll([
     {
       label: "event:MessageCreate",
-      run: () =>
-        emitEvent({
+      run: async () => {
+        await emitEvent({
           event: "MessageCreate",
           channel_id: channel.id,
           data: message,
-        }),
+        });
+        if (linkPreviewContent)
+          await addLinkPreviews(message, linkPreviewContent);
+      },
     },
     {
       label: "channel:lastMessageId",
