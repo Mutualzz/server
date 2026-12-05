@@ -1,9 +1,13 @@
 import { changelogsTable, db, staffActionsTable } from "@mutualzz/database";
-import type { APIChangelog, StaffActionType } from "@mutualzz/types";
+import { Logger } from "@mutualzz/logger";
+import type { StaffActionType } from "@mutualzz/types";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
+  deleteChangelogImages,
   requireDeveloper,
   Snowflake,
+  toApiChangelog,
+  uploadChangelogImage,
 } from "@mutualzz/util";
 import {
   validateStaffChangelogParams,
@@ -13,19 +17,7 @@ import {
 import { and, desc, eq, lt } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 
-const toApiChangelog = (row: typeof changelogsTable.$inferSelect): APIChangelog => ({
-  id: String(row.id),
-  title: row.title,
-  body: row.body,
-  imageUrl: row.imageUrl ?? null,
-  authorId: String(row.authorId),
-  desktopVersion: row.desktopVersion ?? null,
-  desktopRustVersion: row.desktopRustVersion ?? null,
-  mobileVersion: row.mobileVersion ?? null,
-  publishedAt: row.publishedAt,
-  createdAt: row.createdAt,
-  updatedAt: row.updatedAt,
-});
+const logger = new Logger({ tag: "StaffChangelogs" });
 
 export default class StaffChangelogsController {
   static async list(req: Request, res: Response, next: NextFunction) {
@@ -55,15 +47,18 @@ export default class StaffChangelogsController {
       const actor = requireDeveloper(req.user);
       const body = validateStaffCreateChangelogBody.parse(req.body);
 
-      const id = BigInt(Snowflake.generate());
+      const id = Snowflake.generate();
+      const imageUrl = req.file
+        ? await uploadChangelogImage(id, req.file)
+        : (body.imageUrl ?? null);
 
       const [row] = await db
         .insert(changelogsTable)
         .values({
-          id,
+          id: BigInt(id),
           title: body.title,
           body: body.body,
-          imageUrl: body.imageUrl ?? null,
+          imageUrl,
           authorId: BigInt(actor.id),
           desktopVersion: body.desktopVersion ?? null,
           desktopRustVersion: body.desktopRustVersion ?? null,
@@ -107,6 +102,13 @@ export default class StaffChangelogsController {
         .delete(changelogsTable)
         .where(eq(changelogsTable.id, BigInt(changelogId)));
 
+      deleteChangelogImages(changelogId).catch((error: unknown) => {
+        logger.warn(
+          `Failed to delete images of changelog ${changelogId}`,
+          error,
+        );
+      });
+
       await db.insert(staffActionsTable).values({
         id: BigInt(Snowflake.generate()),
         actorId: BigInt(actor.id),
@@ -121,5 +123,3 @@ export default class StaffChangelogsController {
     }
   }
 }
-
-export { toApiChangelog };
