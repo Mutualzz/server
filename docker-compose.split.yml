@@ -5,6 +5,8 @@ x-server: &server
   image: mutualzz-server
   env_file: .env
   restart: unless-stopped
+  networks:
+    - dokploy-network
 
 services:
   rest:
@@ -35,3 +37,7 @@ services:
     environment:
       SERVICES: bot
       DATABASE_POOL_SIZE: 5
+
+networks:
+  dokploy-network:
+    external: true
