@@ -83,12 +83,20 @@ const waitFor = async (name: string, isReady: () => Promise<boolean>) => {
   throw new Error(`${name} did not start in time`);
 };
 
+interface TestServerOptions {
+  realtime?: boolean;
+  voice?: boolean;
+  secondGateway?: boolean;
+  extraGateways?: number;
+}
+
 export const startTestServer = async ({
   realtime = false,
   voice = false,
   secondGateway = false,
-} = {}) => {
-  const startsRealtime = realtime || voice || secondGateway;
+  extraGateways = secondGateway ? 1 : 0,
+}: TestServerOptions = {}) => {
+  const startsRealtime = realtime || voice || extraGateways > 0;
   const containers: string[] = [];
   const launch = (...args: Parameters<typeof startContainer>) => {
     const container = startContainer(...args);
@@ -173,22 +181,26 @@ export const startTestServer = async ({
         },
       },
     );
-    const secondGatewayPort = await freePort();
-    const secondGatewayServer = secondGateway
-      ? spawn(process.execPath, ["--import", "tsx", "./src/bundle/index.ts"], {
-          env: {
-            ...sharedEnv,
-            SERVICES: "gateway",
-            WS_PORT: secondGatewayPort,
-          },
-        })
-      : null;
+    const extraGatewayPorts: string[] = [];
+    for (let i = 0; i < extraGateways; i++)
+      extraGatewayPorts.push(await freePort());
+    const extraGatewayServers = extraGatewayPorts.map((port) =>
+      spawn(process.execPath, ["--import", "tsx", "./src/bundle/index.ts"], {
+        env: { ...sharedEnv, SERVICES: "gateway", WS_PORT: port },
+      }),
+    );
 
     let output = "";
     server.stdout.on("data", (chunk) => (output += chunk));
     server.stderr.on("data", (chunk) => (output += chunk));
-    secondGatewayServer?.stdout.on("data", (chunk) => (output += chunk));
-    secondGatewayServer?.stderr.on("data", (chunk) => (output += chunk));
+    for (const extraGateway of extraGatewayServers) {
+      extraGateway.stdout.on("data", (chunk) => (output += chunk));
+      extraGateway.stderr.on("data", (chunk) => (output += chunk));
+    }
+    const extraGatewayExited = () =>
+      extraGatewayServers.some(
+        (extraGateway) => extraGateway.exitCode !== null,
+      );
 
     const voiceServer = voice
       ? spawn(process.execPath, ["--import", "tsx", "./src/index.ts"], {
@@ -215,10 +227,11 @@ export const startTestServer = async ({
     const gatewayHealth = `http://127.0.0.1:${gatewayPort}/health`;
     const gatewayUrl = `ws://127.0.0.1:${gatewayPort}/?encoding=json&compress=none`;
     const stop = async () => {
-      if (secondGatewayServer && secondGatewayServer.exitCode === null) {
-        secondGatewayServer.kill("SIGTERM");
-        await once(secondGatewayServer, "exit");
-      }
+      for (const extraGateway of extraGatewayServers)
+        if (extraGateway.exitCode === null) {
+          extraGateway.kill("SIGTERM");
+          await once(extraGateway, "exit");
+        }
       if (voiceServer && voiceServer.exitCode === null) {
         voiceServer.kill("SIGTERM");
         await once(voiceServer, "exit");
@@ -236,19 +249,16 @@ export const startTestServer = async ({
         if (server.exitCode !== null || voiceExited()) return true;
         if (!(await fetch(`${url}/health`)).ok) return false;
         if (startsRealtime && !(await fetch(gatewayHealth)).ok) return false;
-        if (
-          secondGatewayServer &&
-          (secondGatewayServer.exitCode !== null ||
-            !(await fetch(`http://127.0.0.1:${secondGatewayPort}/health`)).ok)
-        )
-          return secondGatewayServer.exitCode !== null;
+        if (extraGatewayExited()) return true;
+        for (const port of extraGatewayPorts)
+          if (!(await fetch(`http://127.0.0.1:${port}/health`)).ok)
+            return false;
         return (
           !voice || (await fetch(`http://127.0.0.1:${voicePort}/health`)).ok
         );
       });
       if (server.exitCode !== null) throw new Error("Server exited");
-      if (secondGatewayServer && secondGatewayServer.exitCode !== null)
-        throw new Error("Second gateway exited");
+      if (extraGatewayExited()) throw new Error("An extra gateway exited");
       if (voiceExited()) throw new Error("Voice server exited");
     } catch (error) {
       await stop();
@@ -289,7 +299,13 @@ export const startTestServer = async ({
       login,
       stop,
       gatewayUrl,
-      secondGatewayUrl: `ws://127.0.0.1:${secondGatewayPort}/?encoding=json&compress=none`,
+      secondGatewayUrl: `ws://127.0.0.1:${extraGatewayPorts[0]}/?encoding=json&compress=none`,
+      gatewayUrls: [gatewayPort, ...extraGatewayPorts].map(
+        (port) => `ws://127.0.0.1:${port}/?encoding=json&compress=none`,
+      ),
+      extraGatewayPids: extraGatewayServers.map(
+        (extraGateway) => extraGateway.pid,
+      ),
       voiceUrl,
       restUrl: url,
       redisPort: redis.port,
