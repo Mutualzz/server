@@ -15,12 +15,15 @@ import {
   Snowflake,
 } from "@mutualzz/util";
 import { eq } from "drizzle-orm";
+import { handOverSpaceThemes } from "./themeSharing.ts";
 
 export async function deleteSpaceAsStaff(
   space: { id: bigint; icon: string | null },
   actorId: string,
   reason: string,
 ) {
+  await handOverSpaceThemes([space.id]);
+
   await db.transaction(async (tx) => {
     await allowLongStatements(tx);
     await tx.delete(spacesTable).where(eq(spacesTable.id, space.id));

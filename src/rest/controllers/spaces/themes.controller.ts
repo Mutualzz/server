@@ -33,6 +33,20 @@ import {
 } from "@mutualzz/validators";
 import { and, eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import {
+  assertFontIdsUsable,
+  collectFontIds,
+} from "../../../util/fontRefAccess.ts";
+import {
+  assertThemeFontsShareable,
+  loadThemeRow,
+  publishTheme,
+  unpublishTheme,
+} from "../../../util/themeLibrary.ts";
+import {
+  handOverTheme,
+  notifyThemeChanged,
+} from "../../../util/themeSharing.ts";
 
 export default class SpaceThemesController {
   static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -70,6 +84,8 @@ export default class SpaceThemesController {
       });
 
       const validatedTheme = validateThemeCreate.parse(req.body);
+
+      await assertFontIdsUsable(user.id, collectFontIds(validatedTheme));
 
       const insertedTheme = await execNormalized<APITheme | null>(
         db
@@ -131,6 +147,16 @@ export default class SpaceThemesController {
         throw new HttpException(HttpStatusCode.NotFound, "Theme not found");
 
       const validatedTheme = validateThemeUpdateBody.parse(req.body);
+
+      await assertFontIdsUsable(
+        user.id,
+        collectFontIds(validatedTheme),
+        collectFontIds(theme),
+      );
+
+      if (theme.visibility === "public" && validatedTheme.typography)
+        await assertThemeFontsShareable(validatedTheme);
+
       const updates: Record<string, unknown> = {
         ...validatedTheme,
         updatedAt: new Date(),
@@ -169,10 +195,16 @@ export default class SpaceThemesController {
 
       res.status(HttpStatusCode.Success).json(updatedTheme);
 
-      fireAndForget(() => setCache("theme", themeId, updatedTheme), {
-        label: "cache:set:theme",
-        meta: { themeId },
-      });
+      fireAndForget(
+        async () => {
+          await setCache("theme", themeId, updatedTheme);
+          await notifyThemeChanged(themeId);
+        },
+        {
+          label: "cache:set:theme",
+          meta: { themeId },
+        },
+      );
 
       const space = await getCache("space", spaceId);
       if (space?.themeId === themeId) {
@@ -215,6 +247,8 @@ export default class SpaceThemesController {
 
       if (!theme || theme.spaceId !== spaceId)
         throw new HttpException(HttpStatusCode.NotFound, "Theme not found");
+
+      await handOverTheme(await loadThemeRow(themeId, { spaceId }));
 
       if (theme.backgroundImage) {
         await deleteThemeBackgroundImage(themeId, theme.backgroundImage);
@@ -333,7 +367,10 @@ export default class SpaceThemesController {
       };
 
       res.status(HttpStatusCode.Success).json(updatedTheme);
-      fireAndForget(() => setCache("theme", themeId, updatedTheme));
+      fireAndForget(async () => {
+        await setCache("theme", themeId, updatedTheme);
+        await notifyThemeChanged(themeId);
+      });
 
       const space = await getCache("space", spaceId);
       if (space?.themeId === themeId) {
@@ -412,7 +449,10 @@ export default class SpaceThemesController {
       };
 
       res.status(HttpStatusCode.Success).json(updatedTheme);
-      fireAndForget(() => setCache("theme", themeId, updatedTheme));
+      fireAndForget(async () => {
+        await setCache("theme", themeId, updatedTheme);
+        await notifyThemeChanged(themeId);
+      });
 
       const space = await getCache("space", spaceId);
       if (space?.themeId === themeId) {
@@ -425,6 +465,40 @@ export default class SpaceThemesController {
           data: await attachSpaceTheme(lean),
         });
       }
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async publish(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { spaceId, themeId } = validateSpaceThemeIdParams.parse(req.params);
+
+      await requireSpacePermissions({
+        spaceId,
+        userId: req.user.id,
+        needed: ["ManageSpace"],
+      });
+
+      const theme = await loadThemeRow(themeId, { spaceId });
+      res.status(HttpStatusCode.Success).json(await publishTheme(theme));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async unpublish(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { spaceId, themeId } = validateSpaceThemeIdParams.parse(req.params);
+
+      await requireSpacePermissions({
+        spaceId,
+        userId: req.user.id,
+        needed: ["ManageSpace"],
+      });
+
+      const theme = await loadThemeRow(themeId, { spaceId });
+      res.status(HttpStatusCode.Success).json(await unpublishTheme(theme));
     } catch (error) {
       next(error);
     }

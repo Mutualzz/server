@@ -142,6 +142,11 @@ const pushContent = async (
           ? `Mutualzz staff changed the vanity URL of ${input.data.spaceName} to /invite/${input.data.code}.`
           : `Mutualzz staff removed the vanity URL of ${input.data?.spaceName ?? "your space"}.`,
       };
+    case "theme_font_removed":
+      return {
+        title: "A font in your theme was removed",
+        body: `${input.data?.fontName ?? "A font"} is no longer available, so ${input.data?.themeName ?? "your theme"} now uses the default font.`,
+      };
     case "scheduled_sent":
       return null;
   }
@@ -153,6 +158,8 @@ const pushNotification = async (input: CreateNotificationInput) => {
   await sendInboxPush({
     userId: input.userId,
     channelId: input.channelId,
+    messageId: input.messageId,
+    notificationType: input.type,
     ...content,
   });
 };

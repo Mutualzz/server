@@ -1,11 +1,14 @@
 import { relations } from "drizzle-orm";
 import {
+    type AnyPgColumn,
     bigint,
     boolean,
     index,
+    integer,
     jsonb,
     pgEnum,
     pgTable,
+    primaryKey,
     text,
     timestamp,
 } from "drizzle-orm/pg-core";
@@ -14,6 +17,11 @@ import { usersTable } from "./users";
 
 export const themeTypeEnum = pgEnum("theme_type", ["light", "dark"]);
 export const themeStyleEnum = pgEnum("theme_style", ["normal", "gradient"]);
+export const themeVisibilityEnum = pgEnum("theme_visibility", [
+    "private",
+    "public",
+]);
+export const themeStatusEnum = pgEnum("theme_status", ["active", "removed"]);
 
 interface ThemeColors {
     common: {
@@ -80,6 +88,15 @@ export const themesTable = pgTable(
         backgroundImage: text(),
         wallpaper: jsonb().$type<ThemeWallpaper>(),
 
+        visibility: themeVisibilityEnum().notNull().default("private"),
+        status: themeStatusEnum().notNull().default("active"),
+        useCount: integer().notNull().default(0),
+        publishedAt: timestamp({ withTimezone: true, mode: "date" }),
+        remixedFromId: bigint({ mode: "bigint" }).references(
+            (): AnyPgColumn => themesTable.id,
+            { onDelete: "set null" },
+        ),
+
         createdAt: timestamp({ withTimezone: true, mode: "date" })
             .notNull()
             .defaultNow(),
@@ -95,6 +112,31 @@ export const themesTable = pgTable(
         index("theme_type_idx").on(table.type),
         index("theme_style_idx").on(table.style),
         index("theme_created_at_idx").on(table.createdAt),
+        index("theme_library_idx").on(table.visibility, table.status),
+        index("theme_use_count_idx").on(table.useCount),
+        index("theme_published_at_idx").on(table.publishedAt),
+        index("theme_remixed_from_id_idx").on(table.remixedFromId),
+    ],
+);
+
+export const savedThemesTable = pgTable(
+    "saved_themes",
+    {
+        userId: bigint({ mode: "bigint" })
+            .notNull()
+            .references(() => usersTable.id, { onDelete: "cascade" }),
+
+        themeId: bigint({ mode: "bigint" })
+            .notNull()
+            .references(() => themesTable.id, { onDelete: "cascade" }),
+
+        createdAt: timestamp({ withTimezone: true, mode: "date" })
+            .notNull()
+            .defaultNow(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.userId, table.themeId] }),
+        index("saved_theme_theme_id_idx").on(table.themeId),
     ],
 );
 
@@ -106,5 +148,16 @@ export const themeRelations = relations(themesTable, ({ one }) => ({
     space: one(spacesTable, {
         fields: [themesTable.spaceId],
         references: [spacesTable.id],
+    }),
+}));
+
+export const savedThemeRelations = relations(savedThemesTable, ({ one }) => ({
+    user: one(usersTable, {
+        fields: [savedThemesTable.userId],
+        references: [usersTable.id],
+    }),
+    theme: one(themesTable, {
+        fields: [savedThemesTable.themeId],
+        references: [themesTable.id],
     }),
 }));

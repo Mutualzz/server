@@ -56,6 +56,7 @@ import {
 import { eq, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import sharp, { type Sharp } from "sharp";
+import { handOverSpaceThemes } from "../../../util/themeSharing.ts";
 import {
   canSpaceUseVanity,
   memberFlags,
@@ -471,7 +472,15 @@ export default class SpacesController {
           updates.themeId = null;
         } else if (isThemeSnowflakeId(themeId)) {
           const theme = await getTheme(themeId);
-          if (!theme || theme.spaceId !== spaceId)
+          const isOwnTheme = theme?.spaceId === spaceId;
+          const isLibraryTheme =
+            theme?.visibility === "public" && theme.status === "active";
+          const keepsCurrent = themeId === space.themeId;
+          if (
+            !theme ||
+            theme.status === "removed" ||
+            !(isOwnTheme || isLibraryTheme || keepsCurrent)
+          )
             throw new HttpException(
               HttpStatusCode.BadRequest,
               "Invalid space theme",
@@ -595,6 +604,8 @@ export default class SpacesController {
           HttpStatusCode.Forbidden,
           "You do not have permission to delete this space",
         );
+
+      await handOverSpaceThemes([BigInt(space.id)]);
 
       if (space.icon) {
         const isGif = space.icon.startsWith("a_");

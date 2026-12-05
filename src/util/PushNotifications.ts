@@ -431,6 +431,7 @@ export async function sendMessagePushNotifications(
           url,
           channelId: ctx.channel.id,
           conversationId: ctx.channel.id,
+          messageId: ctx.message.id,
           senderId: ctx.authorId,
           senderName: ctx.authorName,
           authorAvatarUrl: authorAvatarUrl ?? "",
@@ -677,6 +678,8 @@ export interface InboxPushInput {
   title: string;
   body: string;
   channelId?: string | null;
+  messageId?: string | null;
+  notificationType?: string;
 }
 
 export async function sendInboxPush(input: InboxPushInput): Promise<void> {
@@ -711,7 +714,15 @@ export async function sendInboxPush(input: InboxPushInput): Promise<void> {
       sound: "default",
       title: input.title,
       body: input.body,
-      data: { url, pushType: "inbox" },
+      data: {
+        url,
+        pushType: "inbox",
+        ...(input.channelId && { channelId: input.channelId }),
+        ...(input.messageId && { messageId: input.messageId }),
+        ...(input.notificationType && {
+          notificationType: input.notificationType,
+        }),
+      },
     })),
   );
 }

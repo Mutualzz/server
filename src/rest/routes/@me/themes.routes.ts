@@ -4,7 +4,28 @@ import { createLimiter, createRouter } from "@mutualzz/util";
 
 const router = createRouter();
 
+router.get("/saved", createLimiter(60_000, 60), MeThemesController.saved);
+router.put(
+  "/saved/:themeId",
+  createLimiter(60_000, 30),
+  MeThemesController.save,
+);
+router.delete(
+  "/saved/:themeId",
+  createLimiter(60_000, 30),
+  MeThemesController.unsave,
+);
 router.post("/", createLimiter(60_000, 30), MeThemesController.create);
+router.put(
+  "/:themeId/publish",
+  createLimiter(60_000, 20),
+  MeThemesController.publish,
+);
+router.delete(
+  "/:themeId/publish",
+  createLimiter(60_000, 20),
+  MeThemesController.unpublish,
+);
 router.post(
   "/background-preview",
   createLimiter(60_000, 10),

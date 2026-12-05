@@ -16,6 +16,7 @@ import {
   usersTable,
 } from "@mutualzz/database";
 import { Logger } from "@mutualzz/logger";
+import { handOverAuthoredThemes, handOverSpaceThemes } from "./themeSharing.ts";
 import type { StaffActionType } from "@mutualzz/types";
 import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -136,6 +137,10 @@ export const hardDeleteUser = async ({
     .where(eq(spacesTable.ownerId, userId));
 
   const ownedSpaceIds = ownedSpaces.map((space) => space.id);
+
+  await handOverAuthoredThemes(userId);
+  await handOverSpaceThemes(ownedSpaceIds, { skipAuthorId: userId });
+
   const storagePrefixes = await collectStoragePrefixes(userId, ownedSpaceIds);
 
   await db.transaction(async (tx) => {

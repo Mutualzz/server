@@ -322,5 +322,15 @@ router.delete(
   createLimiter(60_000, 20),
   SpaceThemesController.delete,
 );
+router.put(
+  "/:spaceId/themes/:themeId/publish",
+  createLimiter(60_000, 20),
+  SpaceThemesController.publish,
+);
+router.delete(
+  "/:spaceId/themes/:themeId/publish",
+  createLimiter(60_000, 20),
+  SpaceThemesController.unpublish,
+);
 
 export default router;
