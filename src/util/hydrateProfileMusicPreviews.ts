@@ -93,10 +93,15 @@ export const hydrateUserProfileMusicPreviews = async (
 export const hydrateSpaceProfileMusicPreviews = async (
   profile: APISpaceMemberProfile,
 ): Promise<APISpaceMemberProfile> => {
-  const [profileMusic, blocks] = await Promise.all([
+  const [profileMusic, blocks, mobileBlocks] = await Promise.all([
     hydrateProfileMusic(profile.profileMusic),
     profile.blocks
       ? Promise.all(profile.blocks.map((block) => hydrateMusicBlock(block)))
+      : null,
+    profile.mobileBlocks
+      ? Promise.all(
+          profile.mobileBlocks.map((block) => hydrateMusicBlock(block)),
+        )
       : null,
   ]);
 
@@ -104,5 +109,6 @@ export const hydrateSpaceProfileMusicPreviews = async (
     ...profile,
     profileMusic: profileMusic ?? null,
     blocks,
+    mobileBlocks,
   };
 };

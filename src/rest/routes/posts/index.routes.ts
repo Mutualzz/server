@@ -1,6 +1,6 @@
 import PostsController from "@mutualzz/rest/controllers/posts/posts.controller";
 import { createLimiter, createRouter } from "@mutualzz/util";
-import { upload, scanUploads } from "@mutualzz/rest";
+import { attachmentUpload, scanUploads } from "@mutualzz/rest";
 import PostCommentsController from "@mutualzz/rest/controllers/posts/postComments.controller";
 import PostLikesController from "@mutualzz/rest/controllers/posts/postLikes.controller";
 import PostSavesController from "@mutualzz/rest/controllers/posts/postSaves.controller";
@@ -11,7 +11,7 @@ const router = createRouter();
 router.post(
   "/",
   createLimiter(5_000, 10),
-  upload.array("attachments", 10),
+  attachmentUpload.array("attachments", 10),
   scanUploads,
   PostsController.create,
 );
@@ -28,11 +28,7 @@ router.get(
   PostsController.getForYouFeed,
 );
 
-router.get(
-  "/saved",
-  createLimiter(60_000, 60),
-  PostsController.getSavedFeed,
-);
+router.get("/saved", createLimiter(60_000, 60), PostsController.getSavedFeed);
 
 router.get(
   "/scheduled",

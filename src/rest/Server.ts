@@ -8,6 +8,9 @@ import fg from "fast-glob";
 import helmet from "helmet";
 import { createServer } from "http";
 import multer from "multer";
+import { mkdirSync, openAsBlob } from "node:fs";
+import { open, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "path";
 import { pathToFileURL } from "url";
 import SentryController from "./controllers/sentry.controller";
@@ -20,6 +23,7 @@ import type { LogLevel } from "@mutualzz/logger";
 import {
   checkArachnid,
   detectMediaType,
+  fontMimeTypeForFilename,
   isFontBuffer,
   reportToNCMEC,
   validateAttachment,
@@ -39,25 +43,56 @@ BigInt.prototype.toJSON = function () {
   return String(this);
 };
 
+const UPLOAD_FOLDER = path.join(tmpdir(), "mutualzz-uploads");
+const FILE_HEAD_BYTES = 64;
+
+const uploadFileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
+  const fontMimeType = fontMimeTypeForFilename(file.originalname);
+  if (fontMimeType) file.mimetype = fontMimeType;
+
+  const { ok, reason } = validateAttachment(file.mimetype, file.size);
+  if (!ok)
+    return cb(
+      new HttpException(HttpStatusCode.BadRequest, reason ?? "Invalid file"),
+    );
+
+  cb(null, true);
+};
+
 export const upload = multer({
   storage: multer.memoryStorage(),
-  limits: {
-    fileSize: MAX_FILE_SIZE_BYTES,
-  },
-  fileFilter: (_req, file, cb) => {
-    const { ok, reason } = validateAttachment(file.mimetype, file.size);
-    if (!ok)
-      return cb(
-        new HttpException(HttpStatusCode.BadRequest, reason ?? "Invalid file"),
-      );
-
-    cb(null, true);
-  },
+  limits: { fileSize: MAX_FILE_SIZE_BYTES },
+  fileFilter: uploadFileFilter,
 });
+
+mkdirSync(UPLOAD_FOLDER, { recursive: true });
+
+export const attachmentUpload = multer({
+  storage: multer.diskStorage({ destination: UPLOAD_FOLDER }),
+  limits: { fileSize: MAX_FILE_SIZE_BYTES },
+  fileFilter: uploadFileFilter,
+});
+
+const readFileHead = async (file: Express.Multer.File) => {
+  if (file.buffer) return file.buffer;
+  const handle = await open(file.path, "r");
+  try {
+    const head = Buffer.alloc(FILE_HEAD_BYTES);
+    const { bytesRead } = await handle.read(head, 0, FILE_HEAD_BYTES, 0);
+    return head.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+};
+
+const removeUploadedFiles = (files: Express.Multer.File[]) => {
+  for (const file of files)
+    if (file.path) void rm(file.path, { force: true }).catch(() => undefined);
+};
 
 export const scanUploads = async (
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction,
 ) => {
   try {
@@ -68,6 +103,7 @@ export const scanUploads = async (
         : Object.values(req.files ?? {}).flat();
 
     if (files.length === 0) return next();
+    res.once("close", () => removeUploadedFiles(files));
 
     const user = req.user;
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
@@ -79,9 +115,11 @@ export const scanUploads = async (
     const uploadedAt = new Date().toISOString();
 
     for (const file of files) {
+      const head = await readFileHead(file);
       if (
-        file.mimetype === "application/octet-stream" &&
-        !isFontBuffer(file.buffer)
+        (file.mimetype === "application/octet-stream" ||
+          file.mimetype.startsWith("font/")) &&
+        !isFontBuffer(head)
       )
         return next(
           new HttpException(HttpStatusCode.BadRequest, "File type not allowed"),
@@ -92,12 +130,14 @@ export const scanUploads = async (
         file.mimetype.startsWith("video/") ||
         file.mimetype.startsWith("audio/");
       const mediaType =
-        detectMediaType(file.buffer) ??
-        (isDeclaredMedia ? file.mimetype : null);
+        detectMediaType(head) ?? (isDeclaredMedia ? file.mimetype : null);
 
       if (!mediaType) continue;
 
-      const arachnidMatch = await checkArachnid(file.buffer, mediaType);
+      const arachnidMatch = await checkArachnid(
+        file.buffer ?? (await openAsBlob(file.path, { type: mediaType })),
+        mediaType,
+      );
 
       if (arachnidMatch) {
         reportToNCMEC({
@@ -106,7 +146,7 @@ export const scanUploads = async (
           email: user.email,
           ipAddress: getClientIp(req) ?? "unknown",
           uploadedAt,
-          buffer: file.buffer,
+          buffer: file.buffer ?? (await readFile(file.path)),
           filename: file.originalname,
         }).catch((err) => logger.error(`[NCMEC] Report failed`, err));
 

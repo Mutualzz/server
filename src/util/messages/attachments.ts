@@ -1,8 +1,15 @@
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import type { APIAttachment } from "@mutualzz/types";
+import { createReadStream } from "node:fs";
 import sharp from "sharp";
 import { bucketName, s3Client } from "../S3.ts";
 import { Snowflake } from "../Snowflake.ts";
+
+export const uploadBody = (file: Express.Multer.File) =>
+  file.buffer ?? createReadStream(file.path);
+
+export const imageSource = (file: Express.Multer.File) =>
+  file.buffer ?? file.path;
 
 export const uploadMessageAttachments = (
   folderId: string,
@@ -27,7 +34,8 @@ export const uploadMessageAttachments = (
       await s3Client.send(
         new PutObjectCommand({
           Bucket: bucketName,
-          Body: file.buffer,
+          Body: uploadBody(file),
+          ContentLength: file.size,
           Key: key,
           ContentType: file.mimetype,
         }),
@@ -37,7 +45,7 @@ export const uploadMessageAttachments = (
       let height: number | undefined;
       if (file.mimetype.startsWith("image/")) {
         try {
-          const meta = await sharp(file.buffer).metadata();
+          const meta = await sharp(imageSource(file)).metadata();
           width = meta.width;
           height = meta.height;
         } catch {

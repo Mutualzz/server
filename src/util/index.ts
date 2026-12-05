@@ -37,3 +37,4 @@ export * from "./activityImageProxy";
 export * from "./semver";
 export * from "./UserEvents";
 export * from "./accountDeletion";
+export * from "./changelogs";

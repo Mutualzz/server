@@ -43,6 +43,7 @@ import {
   Snowflake,
   syncPostHashtags,
 } from "@mutualzz/util";
+import { imageSource, uploadBody } from "@mutualzz/util/messages/attachments";
 import {
   postsFeedQuery,
   postsForYouQuery,
@@ -74,7 +75,10 @@ function parseScheduledFor(raw: string): Date {
   const date = new Date(raw);
 
   if (isNaN(date.getTime()))
-    throw new HttpException(HttpStatusCode.BadRequest, "Invalid scheduled date");
+    throw new HttpException(
+      HttpStatusCode.BadRequest,
+      "Invalid scheduled date",
+    );
 
   if (date.getTime() <= Date.now())
     throw new HttpException(
@@ -143,8 +147,10 @@ export default class PostsController {
               ? file.originalname.trim()
               : "";
           const fallbackExt =
-            file.mimetype.split("/")[1]?.split(";")[0]?.replace("jpeg", "jpg") ||
-            "bin";
+            file.mimetype
+              .split("/")[1]
+              ?.split(";")[0]
+              ?.replace("jpeg", "jpg") || "bin";
           const safeName = (
             originalName || `attachment.${fallbackExt}`
           ).replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -153,7 +159,8 @@ export default class PostsController {
           await s3Client.send(
             new PutObjectCommand({
               Bucket: bucketName,
-              Body: file.buffer,
+              Body: uploadBody(file),
+              ContentLength: file.size,
               Key: key,
               ContentType: file.mimetype,
             }),
@@ -163,7 +170,7 @@ export default class PostsController {
           let height: number | undefined;
           if (file.mimetype.startsWith("image/")) {
             try {
-              const meta = await sharp(file.buffer).metadata();
+              const meta = await sharp(imageSource(file)).metadata();
               width = meta.width;
               height = meta.height;
             } catch {
@@ -599,9 +606,7 @@ export default class PostsController {
             shareCount: engagementCount(postSharesTable),
           })
           .from(postsTable)
-          .where(
-            and(gte(postsTable.createdAt, windowStart), publishedFilter()),
-          )
+          .where(and(gte(postsTable.createdAt, windowStart), publishedFilter()))
           .orderBy(desc(postsTable.createdAt))
           .limit(500),
         getFriendIds(user.id),
@@ -713,10 +718,7 @@ export default class PostsController {
         posts = await execNormalizedMany<APIPost>(
           db.query.postsTable.findMany({
             with: { author: { columns: publicUserColumns } },
-            where: and(
-              inArray(postsTable.id, savedPostIds),
-              publishedFilter(),
-            ),
+            where: and(inArray(postsTable.id, savedPostIds), publishedFilter()),
             orderBy: desc(postsTable.createdAt),
             limit,
           }),
@@ -735,7 +737,11 @@ export default class PostsController {
     }
   }
 
-  static async getScheduledFeed(req: Request, res: Response, next: NextFunction) {
+  static async getScheduledFeed(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       const { user } = req;
 

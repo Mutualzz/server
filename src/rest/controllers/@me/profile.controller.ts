@@ -63,6 +63,10 @@ import {
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { isDeepStrictEqual } from "node:util";
 import type { NextFunction, Request, Response } from "express";
+import {
+  assertFontIdsUsable,
+  collectFontIds,
+} from "../../../util/fontRefAccess.ts";
 import sharp from "sharp";
 import {
   areFriends,
@@ -81,14 +85,21 @@ const toAPIUserProfile = mapUserProfileRow;
 
 export const PROFILE_VERSION_LIMIT = 10;
 
-const isBlockOnlyMe = (block: APIProfileBlock) =>
+interface VisibilityScopedBlock {
+  hidden?: boolean;
+  visibility?: APIProfileBlock["visibility"];
+}
+
+const isBlockOnlyMe = (block: VisibilityScopedBlock) =>
   !!block.hidden || block.visibility === "nobody";
 
-export const filterBlocksForViewer = async (
-  blocks: APIProfileBlock[],
+export const filterBlocksForViewer = async <
+  Block extends VisibilityScopedBlock,
+>(
+  blocks: Block[],
   ownerId: string,
   viewerId: string | undefined,
-) => {
+): Promise<Block[]> => {
   const publicBlocks = blocks.filter((block) => !isBlockOnlyMe(block));
   if (!publicBlocks.some((block) => block.visibility === "friends")) {
     return publicBlocks;
@@ -276,6 +287,11 @@ export default class ProfileController {
             userId,
             viewerId,
           ),
+          mobileBlocks: await filterBlocksForViewer(
+            apiProfile.mobileBlocks,
+            userId,
+            viewerId,
+          ),
         };
 
     return res.status(HttpStatusCode.Success).json(visibleProfile);
@@ -339,6 +355,12 @@ export default class ProfileController {
         db.query.userProfilesTable.findFirst({
           where: eq(userProfilesTable.userId, BigInt(user.id)),
         }),
+      );
+
+      await assertFontIdsUsable(
+        user.id,
+        collectFontIds(body),
+        collectFontIds(existing),
       );
 
       const profileMusicSent =

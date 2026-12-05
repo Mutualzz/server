@@ -15,6 +15,7 @@ import {
   spaceMemberRolesTable,
   spaceMembersTable,
   spacesTable,
+  savedThemesTable,
   themesTable,
   toPublicUser,
   userProfilesTable,
@@ -44,7 +45,11 @@ import {
   type Snowflake,
   type VoiceState,
 } from "@mutualzz/types";
-import { execNormalized, execNormalizedMany } from "@mutualzz/util";
+import {
+  execNormalized,
+  execNormalizedMany,
+  normalizeJSON,
+} from "@mutualzz/util";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { roleFlags } from "@mutualzz/bitfield";
 import { attachPresenceUser } from "@mutualzz/gateway/util/Calculations.ts";
@@ -292,6 +297,7 @@ export async function getBulkPresences(
 export const prepareReadyData = async (user: APIPrivateUser) => {
   const [
     themes,
+    savedThemeRows,
     spaces,
     dmChannels,
     relationships,
@@ -322,6 +328,13 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
         ),
       }),
     ),
+
+    db.query.savedThemesTable.findMany({
+      where: eq(savedThemesTable.userId, BigInt(user.id)),
+      with: {
+        theme: { with: { author: { columns: publicUserColumns } } },
+      },
+    }),
 
     await db.query.spacesTable
       .findMany({
@@ -561,6 +574,11 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
   return {
     user,
     themes,
+    savedThemes: normalizeJSON(
+      savedThemeRows
+        .map((row) => row.theme)
+        .filter((theme) => theme.status === "active"),
+    ) as unknown as APITheme[],
     spaces: spacesWithThemes,
     channels,
     relationships,
@@ -840,7 +858,7 @@ export const attachSpaceTheme = async (space: APISpace): Promise<APISpace> => {
   }
 
   const theme = await getTheme(space.themeId);
-  if (!theme || (theme.spaceId && theme.spaceId !== space.id)) {
+  if (!theme || theme.status === "removed") {
     return { ...space, theme: null };
   }
 

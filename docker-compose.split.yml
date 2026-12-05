@@ -16,6 +16,8 @@ services:
     <<: *server
     environment:
       SERVICES: gateway
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-1}
 
   bridge:
     <<: *server

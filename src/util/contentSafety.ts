@@ -71,13 +71,24 @@ export const detectMediaType = (buffer: Buffer): string | null => {
   if (asciiAt(buffer, 4, 8) === "ftyp") {
     const brand = asciiAt(buffer, 8, 12);
     if (brand === "avif" || brand === "avis") return "image/avif";
-    if (brand.startsWith("hei") || brand.startsWith("mif"))
-      return "image/heic";
+    if (brand.startsWith("hei") || brand.startsWith("mif")) return "image/heic";
     return "video/mp4";
   }
 
   return null;
 };
+
+const FONT_MIME_TYPES_BY_EXTENSION: Record<string, string> = {
+  ttf: "font/ttf",
+  otf: "font/otf",
+  woff: "font/woff",
+  woff2: "font/woff2",
+};
+
+export const fontMimeTypeForFilename = (filename: string) =>
+  FONT_MIME_TYPES_BY_EXTENSION[
+    filename.split(".").pop()?.toLowerCase() ?? ""
+  ] ?? null;
 
 export const validateAttachment = (
   mimetype: string,
@@ -112,7 +123,7 @@ export const checkPhotoDNA = async (buffer: Buffer): Promise<boolean> => {
 
 // Arachnid Shield hash scan
 export const checkArachnid = async (
-  buffer: Buffer,
+  content: Buffer | Blob,
   mimetype: string,
 ): Promise<boolean> => {
   const credentials = Buffer.from(
@@ -125,7 +136,7 @@ export const checkArachnid = async (
       Authorization: `Basic ${credentials}`,
       "Content-Type": mimetype,
     },
-    body: Buffer.from(buffer),
+    body: content instanceof Blob ? content : Buffer.from(content),
   });
 
   const data = await res.json();

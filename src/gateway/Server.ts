@@ -19,6 +19,7 @@ import { startScheduleSweepers } from "./reminders/ScheduleSweepers.ts";
 import { redis } from "../util/Redis";
 
 const PING_INTERVAL_MS = 30_000;
+const MAX_MISSED_PINGS = 2;
 const SERVICE_RESTART_CODE = 1012;
 const CLOSE_WAIT_MS = 1_000;
 const CLOSE_POLL_MS = 50;
@@ -108,13 +109,21 @@ export class Server {
         initCallState();
       });
       this.pingInterval = setInterval(() => {
-        let terminated = 0;
+        const terminatedSessions: string[] = [];
+        const clientCount = this.ws.clients.size;
         for (const client of this.ws.clients) {
           const socket = client as WebSocket;
           if (socket.isAlive === false) {
-            terminated++;
-            socket.terminate();
-            continue;
+            socket.missedPings = (socket.missedPings ?? 0) + 1;
+            if (socket.missedPings >= MAX_MISSED_PINGS) {
+              terminatedSessions.push(
+                `${socket.sessionId ?? "unidentified"} (user: ${socket.userId ?? "none"})`,
+              );
+              socket.terminate();
+              continue;
+            }
+          } else {
+            socket.missedPings = 0;
           }
           socket.isAlive = false;
           try {
@@ -123,9 +132,9 @@ export class Server {
             socket.terminate();
           }
         }
-        if (terminated > 0) {
+        if (terminatedSessions.length > 0) {
           logger.warn(
-            `Ping sweep terminated ${terminated}/${this.ws.clients.size} clients (no pong in ${PING_INTERVAL_MS}ms)`,
+            `Ping sweep terminated ${terminatedSessions.length}/${clientCount} clients (no pong for ${MAX_MISSED_PINGS * PING_INTERVAL_MS}ms): ${terminatedSessions.join(", ")}`,
           );
         }
       }, PING_INTERVAL_MS);
