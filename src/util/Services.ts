@@ -42,6 +42,7 @@ interface PendingCall {
 }
 
 const CALL_TIMEOUT_MS = 10_000;
+const CLAIM_TTL_SECONDS = 60;
 
 export const PROCESS_ID = randomUUID();
 
@@ -88,13 +89,21 @@ const settle = ({ id, value, error }: RemoteReply) => {
   else pending.reject(new Error(error));
 };
 
-const answer = async ({
-  id,
-  replyTo,
-  name,
-  args,
-  undefinedArgs,
-}: RemoteRequest) => {
+const claimCall = async (id: string) =>
+  (await redis.set(
+    `services:claim:${id}`,
+    PROCESS_ID,
+    "EX",
+    CLAIM_TTL_SECONDS,
+    "NX",
+  )) === "OK";
+
+const answer = async (
+  { id, replyTo, name, args, undefinedArgs }: RemoteRequest,
+  needsClaim: boolean,
+) => {
+  if (needsClaim && !(await claimCall(id))) return;
+
   let reply: RemoteReply;
   try {
     const implementation = remoteFunctions.get(name);
@@ -206,7 +215,10 @@ export const startServiceCalls = async () => {
     try {
       if (channel === replyChannel) settle(JSON.parse(raw) as RemoteReply);
       else
-        answer(JSON.parse(raw) as RemoteRequest).catch((error: unknown) => {
+        answer(
+          JSON.parse(raw) as RemoteRequest,
+          channel !== processChannel(PROCESS_ID),
+        ).catch((error: unknown) => {
           logger.error(`Failed to answer a service call: ${error}`);
         });
     } catch (error) {
