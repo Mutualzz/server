@@ -7,6 +7,7 @@ import {
 } from "@mutualzz/database";
 import type {
   APIDisplayNameStyle,
+  APIMobileProfileBlock,
   APIProfileBlock,
   APIProfileTheme,
   APISpaceMemberProfile,
@@ -40,6 +41,10 @@ import {
 } from "@mutualzz/validators";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import {
+  assertFontIdsUsable,
+  collectFontIds,
+} from "../../../util/fontRefAccess.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
   filterBlocksForViewer,
@@ -105,6 +110,7 @@ const toAPISpaceProfile = (row: SpaceProfileRow): APISpaceMemberProfile => ({
   badgeSettings: row.badgeSettings,
   profileMusic: row.profileMusic,
   blocks: row.blocks,
+  mobileBlocks: row.mobileBlocks,
   updatedAt: new Date(row.updatedAt),
 });
 
@@ -123,6 +129,7 @@ const emptySpaceProfile = (
   badgeSettings: null,
   profileMusic: null,
   blocks: null,
+  mobileBlocks: null,
   updatedAt: new Date(),
 });
 
@@ -139,6 +146,7 @@ const toSpaceProfileSnapshot = (
   badgeSettings: profile?.badgeSettings ?? null,
   profileMusic: profile?.profileMusic ?? null,
   blocks: profile?.blocks ?? null,
+  mobileBlocks: profile?.mobileBlocks ?? null,
   nickname: memberFields.nickname,
   avatar: memberFields.avatar,
   banner: memberFields.banner,
@@ -184,7 +192,11 @@ const recordSpaceProfileVersion = async (
   return removedVersions.map((version) => version.snapshot);
 };
 
-const normalizeSpaceBlocks = (blocks: APIProfileBlock[]) =>
+const normalizeSpaceBlocks = <
+  Block extends APIProfileBlock | APIMobileProfileBlock,
+>(
+  blocks: Block[],
+) =>
   blocks.map((block) => {
     if (block.type === "draw") {
       return {
@@ -254,16 +266,22 @@ export default class SpaceProfileController {
       const apiProfile = await hydrateSpaceProfileMusicPreviews(
         toAPISpaceProfile(profile),
       );
-      const blocks =
+      const [blocks, mobileBlocks] = await Promise.all([
         apiProfile.blocks && !isOwner
-          ? await filterBlocksForViewer(
-              apiProfile.blocks,
+          ? filterBlocksForViewer(apiProfile.blocks, String(userId), viewerId)
+          : apiProfile.blocks,
+        apiProfile.mobileBlocks && !isOwner
+          ? filterBlocksForViewer(
+              apiProfile.mobileBlocks,
               String(userId),
               viewerId,
             )
-          : apiProfile.blocks;
+          : apiProfile.mobileBlocks,
+      ]);
 
-      return res.status(HttpStatusCode.Success).json({ ...apiProfile, blocks });
+      return res
+        .status(HttpStatusCode.Success)
+        .json({ ...apiProfile, blocks, mobileBlocks });
     } catch (err) {
       next(err);
     }
@@ -288,6 +306,12 @@ export default class SpaceProfileController {
 
       if (!memberFields)
         throw new HttpException(HttpStatusCode.NotFound, "Member not found");
+
+      await assertFontIdsUsable(
+        user.id,
+        collectFontIds(body),
+        collectFontIds(existing),
+      );
 
       const nextMemberFields: MemberProfileFields = {
         nickname:
@@ -335,6 +359,15 @@ export default class SpaceProfileController {
             ? null
             : normalizeSpaceBlocks(body.blocks as APIProfileBlock[]);
 
+      const mobileBlocks =
+        body.mobileBlocks === undefined
+          ? (existing?.mobileBlocks ?? null)
+          : body.mobileBlocks === null
+            ? null
+            : normalizeSpaceBlocks(
+                body.mobileBlocks as APIMobileProfileBlock[],
+              );
+
       const backgroundImageFit =
         body.backgroundImageFit === undefined
           ? (existing?.backgroundImageFit ?? null)
@@ -359,6 +392,7 @@ export default class SpaceProfileController {
             : normalizeBadgeSettings(body.badgeSettings),
         profileMusic,
         blocks,
+        mobileBlocks,
         updatedAt: new Date(),
       };
 

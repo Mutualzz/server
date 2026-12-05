@@ -1,0 +1,1 @@
+ALTER TABLE "space_member_profiles" ADD COLUMN "mobileBlocks" jsonb;
