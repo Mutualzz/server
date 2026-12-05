@@ -8,6 +8,7 @@ const reportReasonLabels: Record<ReportReason, string> = {
     self_harm: "Self-harm or suicide",
     impersonation: "Impersonation",
     misinformation: "Misinformation",
+    copyright: "Copyright or license violation",
     other: "Other policy violation",
 };
 

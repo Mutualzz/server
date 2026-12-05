@@ -1,10 +1,12 @@
 import {
   db,
+  fontsTable,
   messagesTable,
   postCommentsTable,
   postsTable,
   reportsTable,
   spacesTable,
+  themesTable,
 } from "@mutualzz/database";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { resolveUserIdentifier, Snowflake } from "@mutualzz/util";
@@ -58,6 +60,22 @@ export default class ReportsController {
             where: eq(spacesTable.id, BigInt(targetId)),
           });
           targetExists = !!space;
+          break;
+        }
+        case "theme": {
+          const theme = await db.query.themesTable.findFirst({
+            columns: { id: true },
+            where: eq(themesTable.id, BigInt(targetId)),
+          });
+          targetExists = !!theme;
+          break;
+        }
+        case "font": {
+          const font = await db.query.fontsTable.findFirst({
+            columns: { id: true },
+            where: eq(fontsTable.id, BigInt(targetId)),
+          });
+          targetExists = !!font;
           break;
         }
       }

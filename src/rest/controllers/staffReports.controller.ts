@@ -1,12 +1,14 @@
 import { deleteCache, invalidateCache } from "@mutualzz/cache";
 import {
   db,
+  fontsTable,
   messagesTable,
   postCommentsTable,
   postsTable,
   reportsTable,
   spacesTable,
   staffActionsTable,
+  themesTable,
 } from "@mutualzz/database";
 import type {
   APIMessage,
@@ -14,6 +16,7 @@ import type {
   APIPostComment,
   APIReport,
   APIReportContent,
+  APIReportContentUser,
   APIReportDetail,
   APIReportSpaceContent,
   StaffActionType,
@@ -30,6 +33,8 @@ import {
   fireAndForgetAll,
   formatStaffReportActionReason,
   getFriendIds,
+  getTheme,
+  normalizeJSON,
   publicUserColumns,
   requireStaff,
   resolveUserIdentifier,
@@ -43,6 +48,9 @@ import {
 } from "@mutualzz/validators";
 import { and, asc, desc, eq, gt, lt } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import { toAPIFont } from "../../util/fontRows.ts";
+import { notifyThemeChanged } from "../../util/themeSharing.ts";
+import { dropFontFromThemes } from "../../util/themeFontRemoval.ts";
 
 const MESSAGE_CONTEXT_LIMIT = 3;
 
@@ -221,6 +229,42 @@ async function loadReportContent(
       const [countedSpace] = await attachMemberCounts([space]);
       return { type: "space", data: { space: countedSpace } };
     }
+    case "theme": {
+      const theme = await getTheme(targetId.toString());
+
+      if (!theme) {
+        return {
+          type: "unavailable",
+          message: "This theme was deleted or is no longer available",
+        };
+      }
+
+      return { type: "theme", data: { theme } };
+    }
+    case "font": {
+      const font = await db.query.fontsTable.findFirst({
+        where: eq(fontsTable.id, targetId),
+        with: { owner: { columns: reportUserColumns } },
+      });
+
+      if (!font) {
+        return {
+          type: "unavailable",
+          message: "This font was deleted or is no longer available",
+        };
+      }
+
+      const { owner, ...fontRow } = font;
+      return {
+        type: "font",
+        data: {
+          font: toAPIFont(fontRow),
+          owner: owner
+            ? (normalizeJSON(owner) as unknown as APIReportContentUser)
+            : null,
+        },
+      };
+    }
   }
 }
 
@@ -242,6 +286,12 @@ function getAuditTargetId(content: APIReportContent): bigint | null {
       return BigInt(content.data.user.id);
     case "space":
       return BigInt(content.data.space.ownerId);
+    case "theme":
+      return content.data.theme.authorId
+        ? BigInt(content.data.theme.authorId)
+        : null;
+    case "font":
+      return BigInt(content.data.font.ownerId);
     case "unavailable":
       return null;
   }
@@ -560,6 +610,57 @@ export default class StaffReportsController {
           contentRemoved = true;
 
           await deleteSpaceAsStaff(space, actor.id, takedownReason);
+        }
+      } else if (report.targetType === "theme") {
+        const [theme] = await db
+          .update(themesTable)
+          .set({ status: "removed" })
+          .where(eq(themesTable.id, BigInt(report.targetId)))
+          .returning({
+            id: themesTable.id,
+            authorId: themesTable.authorId,
+          });
+
+        if (theme) {
+          contentAuthorId = theme.authorId;
+          contentRemoved = true;
+
+          const themeId = theme.id.toString();
+          await deleteCache("theme", themeId);
+          fireAndForgetAll([
+            {
+              label: "theme:takedown:notify",
+              run: () => notifyThemeChanged(themeId, { includeOwnSpace: true }),
+            },
+          ]);
+        }
+      } else if (report.targetType === "font") {
+        const [font] = await db
+          .update(fontsTable)
+          .set({ status: "removed", visibility: "private" })
+          .where(eq(fontsTable.id, BigInt(report.targetId)))
+          .returning({
+            id: fontsTable.id,
+            ownerId: fontsTable.ownerId,
+            displayName: fontsTable.displayName,
+          });
+
+        if (font) {
+          contentAuthorId = font.ownerId;
+          contentRemoved = true;
+          fireAndForgetAll([
+            {
+              label: "font:takedown:themes",
+              run: () =>
+                dropFontFromThemes({
+                  fontId: font.id,
+                  fontName: font.displayName,
+                  ownerId: font.ownerId,
+                  includeOwnerThemes: true,
+                  notifyOwner: true,
+                }),
+            },
+          ]);
         }
       }
 
