@@ -2,9 +2,24 @@ import { GatewayCloseCodes } from "@mutualzz/types";
 import { logger } from "../Logger";
 import { VoiceStateService } from "../voice/VoiceState.service.ts";
 import { RESUME_WINDOW_MS } from "./Constants";
-import { clearSessionBuffer, touchSessionBuffer } from "./SessionEventBuffer";
-import { revokeSession, saveSession, flushSessionSeq } from "./Session";
+import {
+  clearSessionBuffer,
+  flushSessionBufferWrites,
+  touchSessionBuffer,
+} from "./SessionEventBuffer";
+import {
+  flushSessionSeq,
+  revokeSession,
+  saveSession,
+  sessionLRU,
+} from "./Session";
 import type { WebSocket } from "./WebSocket";
+import {
+  forgetSessionOwner,
+  getSessionOwner,
+  markSessionOwnedHere,
+} from "./SessionOwnership";
+import { PROCESS_ID, processCall } from "@mutualzz/util";
 import { BridgeRemote } from "../../minecraft/BridgeRemote.ts";
 import { MemberListRegistry } from "../memberList/MemberListRegistry.ts";
 
@@ -68,6 +83,7 @@ async function destroyEntry(
   sessions.delete(entry.sessionId);
   teardownListeners(entry.owner);
   await clearSessionBuffer(entry.sessionId);
+  await forgetSessionOwner(entry.sessionId);
 
   if (revoke) {
     await revokeSession(entry.sessionId).catch(() => null);
@@ -105,6 +121,7 @@ export const SessionRuntime = {
       expireTimer: null,
       sequence: ws.sequence ?? 0,
     });
+    void markSessionOwnedHere(ws.sessionId);
   },
 
   getLiveSocket(sessionId: string | undefined): WebSocket | null {
@@ -160,7 +177,7 @@ export const SessionRuntime = {
   },
 
   async detach(ws: WebSocket, code?: number) {
-    if (!ws.sessionId || !ws.userId) {
+    if (!ws.sessionId || !ws.userId || ws.sessionReleased) {
       teardownListeners(ws);
       return;
     }
@@ -232,6 +249,7 @@ export const SessionRuntime = {
     ws.sequence = entry.sequence;
     syncSocketSequences(entry);
     entry.live = ws;
+    void markSessionOwnedHere(sessionId);
 
     if (
       previousLive &&
@@ -267,6 +285,54 @@ export const SessionRuntime = {
     await destroyEntry(entry, { revoke: true, leaveVoice: true });
   },
 
+  async release(sessionId: string) {
+    const entry = sessions.get(sessionId);
+    if (!entry) return false;
+
+    if (entry.expireTimer) {
+      clearTimeout(entry.expireTimer);
+      entry.expireTimer = null;
+    }
+
+    await flushSessionBufferWrites(sessionId);
+    await flushSessionSeq(sessionId, Math.max(0, entry.sequence - 1)).catch(
+      () => null,
+    );
+
+    sessions.delete(sessionId);
+    VoiceStateService.cancelDetachedLeave(entry.userId, sessionId);
+    teardownListeners(entry.owner);
+
+    const live = entry.live;
+    if (live && live.readyState === live.OPEN) {
+      live.sessionReleased = true;
+      try {
+        live.close(GatewayCloseCodes.SessionTimedOut, "session moved");
+      } catch {
+        // ignore
+      }
+    }
+
+    logger.debug(`[SessionRuntime] Released session ${sessionId}`);
+    return true;
+  },
+
+  async takeOver(sessionId: string) {
+    if (sessions.has(sessionId)) return false;
+
+    const owner = await getSessionOwner(sessionId);
+    if (owner && owner !== PROCESS_ID)
+      await releaseSessionOnOwner(owner, sessionId).catch((error: unknown) => {
+        logger.warn(
+          `[SessionRuntime] Previous owner of ${sessionId} did not release it: ${error}`,
+        );
+      });
+
+    sessionLRU.delete(sessionId);
+    await markSessionOwnedHere(sessionId);
+    return true;
+  },
+
   async destroy(
     sessionId: string | undefined,
     options: { leaveVoice?: boolean } = {},
@@ -284,3 +350,8 @@ export const SessionRuntime = {
     });
   },
 };
+
+const releaseSessionOnOwner = processCall(
+  "gateway.releaseSession",
+  (sessionId: string) => SessionRuntime.release(sessionId),
+);

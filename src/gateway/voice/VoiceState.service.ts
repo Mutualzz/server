@@ -37,6 +37,7 @@ import {
   setMinecraftVoicePeerLocalMuted,
 } from "../../minecraft/voice/MinecraftVoicePeers.ts";
 import { MinecraftVoiceRemote } from "../../minecraft/voice/MinecraftVoiceRemote.ts";
+import { isSessionOwnedHere } from "../util/SessionOwnership.ts";
 import {
   getMinecraftVoicePeerLocation,
   mintMinecraftAudioToken,
@@ -851,11 +852,20 @@ export class VoiceStateService {
     this.detachedLeaveTimers.set(key, timer);
   }
 
+  static cancelDetachedLeave(userId: Snowflake, sessionId: string) {
+    const key = `${String(userId)}:${sessionId}`;
+    const timer = this.detachedLeaveTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.detachedLeaveTimers.delete(key);
+  }
+
   static async leaveIfGatewaySessionDetached(
     userId: Snowflake,
     sessionId: string,
   ) {
     if (SessionRuntime.getLiveSocket(sessionId)) return;
+    if (!(await isSessionOwnedHere(sessionId))) return;
     await this.leaveForExpiredGatewaySession(userId, sessionId);
   }
 

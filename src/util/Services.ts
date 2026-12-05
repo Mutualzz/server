@@ -46,6 +46,8 @@ const CALL_TIMEOUT_MS = 10_000;
 export const PROCESS_ID = randomUUID();
 
 const requestChannel = (service: ServiceName) => `services:call:${service}`;
+const processChannel = (processId: string) =>
+  `services:call:process:${processId}`;
 const replyChannel = `services:reply:${PROCESS_ID}`;
 
 const parseServices = (): ReadonlySet<ServiceName> => {
@@ -111,7 +113,7 @@ const answer = async ({
   await redis.publish(replyTo, JSON.stringify(reply, JSONReplacer));
 };
 
-const call = async (service: ServiceName, name: string, args: unknown[]) => {
+const call = async (channel: string, name: string, args: unknown[]) => {
   const id = randomUUID();
   const request: RemoteRequest = {
     id,
@@ -125,7 +127,7 @@ const call = async (service: ServiceName, name: string, args: unknown[]) => {
 
   const result = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      settle({ id, error: `${service} did not answer ${name}` });
+      settle({ id, error: `${channel} did not answer ${name}` });
     }, CALL_TIMEOUT_MS);
     pendingCalls.set(id, { resolve, reject, timer });
   });
@@ -133,10 +135,10 @@ const call = async (service: ServiceName, name: string, args: unknown[]) => {
 
   try {
     const receivers = await redis.publish(
-      requestChannel(service),
+      channel,
       JSON.stringify(request, JSONReplacer),
     );
-    if (receivers === 0) settle({ id, error: `${service} is offline` });
+    if (receivers === 0) settle({ id, error: `${channel} has no listener` });
   } catch (error) {
     settle({ id, error: String(error) });
   }
@@ -157,7 +159,7 @@ export function remote<Args extends unknown[], Result>(
     if (hostsService(service)) return implementation(...args);
 
     try {
-      return (await call(service, name, args)) as Result;
+      return (await call(requestChannel(service), name, args)) as Result;
     } catch (error) {
       if (!fallback) throw error;
       logger.warn(`Using the fallback for ${name}: ${error}`);
@@ -181,6 +183,18 @@ export function remoteVoid<Args extends unknown[]>(
   );
 }
 
+export function processCall<Args extends unknown[], Result>(
+  name: string,
+  implementation: (...args: Args) => Result | Promise<Result>,
+): (processId: string, ...args: Args) => Promise<Result> {
+  remoteFunctions.set(name, implementation as RemoteFunction);
+
+  return async (processId: string, ...args: Args) => {
+    if (processId === PROCESS_ID) return implementation(...args);
+    return (await call(processChannel(processId), name, args)) as Result;
+  };
+}
+
 export const startServiceCalls = async () => {
   if (subscriber || !isSplitProcess()) return;
 
@@ -202,6 +216,7 @@ export const startServiceCalls = async () => {
 
   await subscriber.subscribe(
     replyChannel,
+    processChannel(PROCESS_ID),
     ...[...services].map(requestChannel),
   );
 };

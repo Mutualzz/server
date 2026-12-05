@@ -53,12 +53,19 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
   }
 
   const restSession: RESTSession = JSON.parse(rawSession);
-  const session = await getSession(resume.sessionId);
+  const claimedSession = await getSession(resume.sessionId);
 
-  if (!session || session.userId !== restSession.userId.toString()) {
+  if (
+    !claimedSession ||
+    claimedSession.userId !== restSession.userId.toString()
+  ) {
     logger.error(`Session not found for resume: ${resume.sessionId}`);
     return failResume(this, "Invalid session");
   }
+
+  const session = (await SessionRuntime.takeOver(resume.sessionId))
+    ? ((await getSession(resume.sessionId)) ?? claimedSession)
+    : claimedSession;
 
   const runtimeNext = SessionRuntime.getSequence(resume.sessionId);
   const bufferedMax = await getBufferedMaxSeq(resume.sessionId);

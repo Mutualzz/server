@@ -4,6 +4,7 @@ import bcrypt from "bcrypt";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { execFileSync, spawn } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -40,6 +41,39 @@ const freePort = async () => {
   return String(address.port);
 };
 
+const RTC_RANGE_SIZE = 100;
+const RTC_SEARCH_START = 20_000;
+const RTC_SEARCH_SPAN = 10_000;
+
+const isPortFree = async (port: number) => {
+  const tcp = createServer();
+  const udp = createSocket("udp4");
+  try {
+    tcp.listen(port, "0.0.0.0");
+    await once(tcp, "listening");
+    udp.bind(port, "0.0.0.0");
+    await once(udp, "listening");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    tcp.close();
+    udp.close();
+  }
+};
+
+const freeRtcRange = async () => {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const start =
+      RTC_SEARCH_START + Math.floor(Math.random() * RTC_SEARCH_SPAN);
+    let allFree = true;
+    for (let port = start; port <= start + RTC_RANGE_SIZE && allFree; port++)
+      allFree = await isPortFree(port);
+    if (allFree) return start;
+  }
+  throw new Error("No free port range for the voice server");
+};
+
 const waitFor = async (name: string, isReady: () => Promise<boolean>) => {
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -49,7 +83,12 @@ const waitFor = async (name: string, isReady: () => Promise<boolean>) => {
   throw new Error(`${name} did not start in time`);
 };
 
-export const startTestServer = async ({ realtime = false } = {}) => {
+export const startTestServer = async ({
+  realtime = false,
+  voice = false,
+  secondGateway = false,
+} = {}) => {
+  const startsRealtime = realtime || voice || secondGateway;
   const containers: string[] = [];
   const launch = (...args: Parameters<typeof startContainer>) => {
     const container = startContainer(...args);
@@ -93,49 +132,97 @@ export const startTestServer = async ({ realtime = false } = {}) => {
     const restPort = await freePort();
     const gatewayPort = await freePort();
     const bridgePort = await freePort();
+    const voicePort = await freePort();
+    const voiceRtcPort = voice ? String(await freeRtcRange()) : "";
+    const voiceUrl = `ws://127.0.0.1:${voicePort}`;
+    const sharedEnv = {
+      PATH: process.env.PATH,
+      NODE_ENV: "production",
+      ...(voice && { VOICE_ENDPOINT: voiceUrl }),
+      DATABASE: database,
+      REDIS_HOST: "127.0.0.1",
+      REDIS_PORT: redis.port,
+      RABBIT_HOSTNAME: "127.0.0.1",
+      RABBIT_PORT: rabbit.port,
+      RABBIT_USERNAME: "guest",
+      RABBIT_PASSWORD: "guest",
+      SECRET: "test",
+      JWT_SECRET: "test",
+      KLIPY_API_KEY: "test",
+      POSTMARK_API_KEY: "test",
+      BOT_TOKEN: "test",
+      GAME_CATALOG_SYNC: "false",
+      MIN_DESKTOP_VERSION: "6.30.0",
+      MIN_DESKTOP_RUST_VERSION: "7.0.0-beta.2",
+      MIN_MOBILE_VERSION: "typo",
+      AWS_ENDPOINT: "http://127.0.0.1:1",
+      AWS_BUCKET: "test",
+      AWS_ACCESS_KEY: "test",
+      AWS_ACCESS_SECRET: "test",
+    };
     const server = spawn(
       process.execPath,
       ["--import", "tsx", "./src/bundle/index.ts"],
       {
         env: {
-          PATH: process.env.PATH,
-          NODE_ENV: "production",
-          SERVICES: realtime ? "rest,realtime" : "rest",
+          ...sharedEnv,
+          SERVICES: startsRealtime ? "rest,realtime" : "rest",
           REST_PORT: restPort,
           WS_PORT: gatewayPort,
           MC_BRIDGE_PORT: bridgePort,
-          DATABASE: database,
-          REDIS_HOST: "127.0.0.1",
-          REDIS_PORT: redis.port,
-          RABBIT_HOSTNAME: "127.0.0.1",
-          RABBIT_PORT: rabbit.port,
-          RABBIT_USERNAME: "guest",
-          RABBIT_PASSWORD: "guest",
-          SECRET: "test",
-          JWT_SECRET: "test",
-          KLIPY_API_KEY: "test",
-          POSTMARK_API_KEY: "test",
-          BOT_TOKEN: "test",
-          GAME_CATALOG_SYNC: "false",
-          MIN_DESKTOP_VERSION: "6.30.0",
-          MIN_DESKTOP_RUST_VERSION: "7.0.0-beta.2",
-          MIN_MOBILE_VERSION: "typo",
-          AWS_ENDPOINT: "http://127.0.0.1:1",
-          AWS_BUCKET: "test",
-          AWS_ACCESS_KEY: "test",
-          AWS_ACCESS_SECRET: "test",
         },
       },
     );
+    const secondGatewayPort = await freePort();
+    const secondGatewayServer = secondGateway
+      ? spawn(process.execPath, ["--import", "tsx", "./src/bundle/index.ts"], {
+          env: {
+            ...sharedEnv,
+            SERVICES: "gateway",
+            WS_PORT: secondGatewayPort,
+          },
+        })
+      : null;
 
     let output = "";
     server.stdout.on("data", (chunk) => (output += chunk));
     server.stderr.on("data", (chunk) => (output += chunk));
+    secondGatewayServer?.stdout.on("data", (chunk) => (output += chunk));
+    secondGatewayServer?.stderr.on("data", (chunk) => (output += chunk));
+
+    const voiceServer = voice
+      ? spawn(process.execPath, ["--import", "tsx", "./src/index.ts"], {
+          cwd: "../voice",
+          env: {
+            PATH: process.env.PATH,
+            NODE_ENV: "production",
+            VOICE_PORT: voicePort,
+            ANNOUNCED_IP: "127.0.0.1",
+            RTC_MIN_PORT: voiceRtcPort,
+            RTC_MAX_PORT: String(Number(voiceRtcPort) + RTC_RANGE_SIZE),
+            REDIS_HOST: "127.0.0.1",
+            REDIS_PORT: redis.port,
+            SECRET: "test",
+          },
+        })
+      : null;
+    voiceServer?.stdout.on("data", (chunk) => (output += chunk));
+    voiceServer?.stderr.on("data", (chunk) => (output += chunk));
+    const voiceExited = () =>
+      voiceServer !== null && voiceServer.exitCode !== null;
 
     const url = `http://127.0.0.1:${restPort}`;
     const gatewayHealth = `http://127.0.0.1:${gatewayPort}/health`;
     const gatewayUrl = `ws://127.0.0.1:${gatewayPort}/?encoding=json&compress=none`;
     const stop = async () => {
+      if (secondGatewayServer && secondGatewayServer.exitCode === null) {
+        secondGatewayServer.kill("SIGTERM");
+        await once(secondGatewayServer, "exit");
+      }
+      if (voiceServer && voiceServer.exitCode === null) {
+        voiceServer.kill("SIGTERM");
+        await once(voiceServer, "exit");
+      }
       if (server.exitCode === null) {
         server.kill("SIGTERM");
         await once(server, "exit");
@@ -146,11 +233,23 @@ export const startTestServer = async ({ realtime = false } = {}) => {
 
     try {
       await waitFor("Server", async () => {
-        if (server.exitCode !== null) return true;
+        if (server.exitCode !== null || voiceExited()) return true;
         if (!(await fetch(`${url}/health`)).ok) return false;
-        return !realtime || (await fetch(gatewayHealth)).ok;
+        if (startsRealtime && !(await fetch(gatewayHealth)).ok) return false;
+        if (
+          secondGatewayServer &&
+          (secondGatewayServer.exitCode !== null ||
+            !(await fetch(`http://127.0.0.1:${secondGatewayPort}/health`)).ok)
+        )
+          return secondGatewayServer.exitCode !== null;
+        return (
+          !voice || (await fetch(`http://127.0.0.1:${voicePort}/health`)).ok
+        );
       });
       if (server.exitCode !== null) throw new Error("Server exited");
+      if (secondGatewayServer && secondGatewayServer.exitCode !== null)
+        throw new Error("Second gateway exited");
+      if (voiceExited()) throw new Error("Voice server exited");
     } catch (error) {
       await stop();
       throw new Error(`${String(error)}\n${output.slice(-4000)}`, {
@@ -190,6 +289,11 @@ export const startTestServer = async ({ realtime = false } = {}) => {
       login,
       stop,
       gatewayUrl,
+      secondGatewayUrl: `ws://127.0.0.1:${secondGatewayPort}/?encoding=json&compress=none`,
+      voiceUrl,
+      restUrl: url,
+      redisPort: redis.port,
+      serverPid: server.pid,
       output: () => output,
     };
   } catch (error) {

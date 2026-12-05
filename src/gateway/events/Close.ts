@@ -12,7 +12,7 @@ export async function Close(this: WebSocket, code: number, reason: Buffer) {
     `closed connection for ${this.userId} (Session: ${this.sessionId}) for reason: ${reason.toString()}, code: ${code}`,
   );
 
-  if (isShuttingDown()) return;
+  if (isShuttingDown() || this.sessionReleased) return;
 
   if (this.heartbeatTimeout) clearTimeout(this.heartbeatTimeout);
   if (this.readyTimeout) clearTimeout(this.readyTimeout);
