@@ -10,7 +10,11 @@ import {
 } from "drizzle-orm/pg-core";
 import { usersTable } from "../users";
 import { spacesTable } from "./Space";
-import type { APIDisplayNameStyle } from "@mutualzz/types";
+import type {
+  APIDisplayNameStyle,
+  APITypingEmojis,
+  TypingEmojiAnimation,
+} from "@mutualzz/types";
 
 export const spaceMembersTable = pgTable(
   "space_members",
@@ -33,6 +37,8 @@ export const spaceMembersTable = pgTable(
     bio: text(),
     pronouns: text(),
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
+    typingEmojis: jsonb().$type<APITypingEmojis | null>(),
+    typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
 
     flags: bigint("flags", { mode: "bigint" })
       .notNull()

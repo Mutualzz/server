@@ -33,6 +33,7 @@ import {
   requireSpacePermissions,
   s3Client,
   Snowflake,
+  clearTypingEmojisLater,
 } from "@mutualzz/util";
 import type {
   APIChannel,
@@ -658,6 +659,7 @@ export default class SpacesController {
           );
 
         void deleteCache("space", space.id);
+        clearTypingEmojisLater({ spaceId: space.id });
         void deleteCache("spaceMember", `${space.id}:${user.id}`);
         void deleteCache("spaceMembers", space.id);
         void setCache("userSettings", user.id, updatedSettings);

@@ -1,6 +1,8 @@
 import type {
   APIBadgeSettings,
   APIDisplayNameStyle,
+  APITypingEmojis,
+  TypingEmojiAnimation,
   APIPrivateUser,
 } from "@mutualzz/types";
 import { sql } from "drizzle-orm";
@@ -30,6 +32,8 @@ export const usersTable = pgTable(
     globalName: text(),
     pronouns: text(),
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
+    typingEmojis: jsonb().$type<APITypingEmojis | null>(),
+    typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
     badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
 
     defaultAvatar: jsonb().$type<DefaultAvatar>().notNull(),

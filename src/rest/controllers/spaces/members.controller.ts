@@ -43,6 +43,7 @@ import {
   getUser,
   publicUserColumns,
   requireSpacePermissions,
+  clearTypingEmojisLater,
 } from "@mutualzz/util";
 import {
   validateMemberBanBody,
@@ -554,6 +555,7 @@ export default class MembersController {
         );
 
       await deleteCache("memberRoles", `${space.id}:${member.userId}`);
+      clearTypingEmojisLater({ spaceId: space.id, userId: member.userId });
 
       res.status(HttpStatusCode.Success).json({
         success: true,
@@ -571,8 +573,7 @@ export default class MembersController {
         },
         {
           label: "bridge:spaceMemberRemoved",
-          run: () =>
-            handleSpaceMemberRemoved(space.id, member.userId, false),
+          run: () => handleSpaceMemberRemoved(space.id, member.userId, false),
         },
         {
           label: "event:SpaceMemberRemove",
@@ -1135,6 +1136,7 @@ export default class MembersController {
         .execute();
 
       await deleteCache("memberRoles", `${space.id}:${member.userId}`);
+      clearTypingEmojisLater({ spaceId: space.id, userId: member.userId });
 
       res.status(HttpStatusCode.Success).json({
         spaceId,
@@ -1153,8 +1155,7 @@ export default class MembersController {
         },
         {
           label: "bridge:spaceMemberRemoved",
-          run: () =>
-            handleSpaceMemberRemoved(space.id, member.userId, false),
+          run: () => handleSpaceMemberRemoved(space.id, member.userId, false),
         },
         {
           label: "event:SpaceMemberRemove",
@@ -1319,6 +1320,7 @@ export default class MembersController {
       });
 
       await deleteCache("memberRoles", `${space.id}:${member.userId}`);
+      clearTypingEmojisLater({ spaceId: space.id, userId: member.userId });
 
       const banResult = {
         ...ban,
@@ -1340,8 +1342,7 @@ export default class MembersController {
         },
         {
           label: "bridge:spaceMemberRemoved",
-          run: () =>
-            handleSpaceMemberRemoved(space.id, member.userId, true),
+          run: () => handleSpaceMemberRemoved(space.id, member.userId, true),
         },
         {
           label: "event:SpaceMemberRemove",
@@ -1523,10 +1524,7 @@ export default class MembersController {
             );
         }
 
-        const kicked = await VoiceRemote.kickMemberFromVoice(
-          space.id,
-          userId,
-        );
+        const kicked = await VoiceRemote.kickMemberFromVoice(space.id, userId);
 
         if (!kicked)
           throw new HttpException(
@@ -1624,8 +1622,7 @@ export default class MembersController {
       fireAndForgetAll([
         {
           label: "event:applyMemberVoiceModeration",
-          run: () =>
-            VoiceRemote.applyMemberVoiceModeration(space.id, userId),
+          run: () => VoiceRemote.applyMemberVoiceModeration(space.id, userId),
         },
         {
           label: "cache:delete:spaceMember",

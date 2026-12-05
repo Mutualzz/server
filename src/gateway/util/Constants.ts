@@ -56,4 +56,5 @@ export const OPCODE_LIMITS: Record<number, { limit: number; window: number }> =
     [GatewayOpcodes.StaffApplicationList]: { limit: 120, window: 60_000 },
     [GatewayOpcodes.StaffApplicationReview]: { limit: 60, window: 60_000 },
     [GatewayOpcodes.OnboardingUpdate]: { limit: 120, window: 60_000 },
+    [GatewayOpcodes.TypingStart]: { limit: 120, window: 60_000 },
   };

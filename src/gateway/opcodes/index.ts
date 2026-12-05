@@ -76,6 +76,7 @@ import { onBridgeServerRemove } from "./BridgeServerRemove.ts";
 import { onBridgeServerSettings } from "./BridgeServerSettings.ts";
 import { onBridgeSetupCode, onBridgeSetupRedeem } from "./BridgeSetup.ts";
 import { onOnboardingUpdate } from "./Onboarding.ts";
+import { onTypingStart } from "./TypingStart.ts";
 
 export type OPCodeHandler = (this: WebSocket, data: GatewayPayload) => unknown;
 
@@ -139,4 +140,5 @@ export default {
   [GatewayOpcodes.StaffApplicationList]: onStaffApplicationList,
   [GatewayOpcodes.StaffApplicationReview]: onStaffApplicationReview,
   [GatewayOpcodes.OnboardingUpdate]: onOnboardingUpdate,
+  [GatewayOpcodes.TypingStart]: onTypingStart,
 } as unknown as Record<keyof typeof GatewayOpcodes, OPCodeHandler>;

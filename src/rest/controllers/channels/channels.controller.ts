@@ -9,7 +9,9 @@ import type { APIChannel } from "@mutualzz/types";
 import { ChannelType, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   bucketName,
+  canTypeInChannel,
   emitEvent,
+  emitTypingStart,
   execNormalized,
   execNormalizedMany,
   fireAndForgetAll,
@@ -36,7 +38,11 @@ import {
 import { and, eq, isNull, max, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import sharp, { type Sharp } from "sharp";
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
 import { BitField, channelFlags } from "@mutualzz/bitfield";
 import { z } from "zod";
 import { findDisplacedChannels } from "@mutualzz/rest/util/channelPositions.ts";
@@ -71,10 +77,7 @@ export default class ChannelsController {
           needed: ["ViewChannel"],
         });
 
-      if (
-        !channel.spaceId &&
-        !(await isChannelRecipient(channel.id, user.id))
-      )
+      if (!channel.spaceId && !(await isChannelRecipient(channel.id, user.id)))
         throw new HttpException(
           HttpStatusCode.Forbidden,
           "You do not have permission to view this channel",
@@ -153,7 +156,9 @@ export default class ChannelsController {
             animated: true,
           });
 
-          const crop = zMultipartCrop.optional().parse(req.body.crop || undefined);
+          const crop = zMultipartCrop
+            .optional()
+            .parse(req.body.crop || undefined);
           if (crop) {
             iconSharp = iconSharp.extract({
               left: crop.x,
@@ -490,7 +495,8 @@ export default class ChannelsController {
               },
               {
                 label: "voice:recheck",
-                run: () => VoiceRemote.scheduleVoiceRecheck(updatedChannel.spaceId!),
+                run: () =>
+                  VoiceRemote.scheduleVoiceRecheck(updatedChannel.spaceId!),
               },
             ]
           : []),
@@ -866,38 +872,15 @@ export default class ChannelsController {
         })
         .parse(req.params);
 
-      const channel = await getChannel(channelId);
-      if (!channel)
-        throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
-
-      if (channel.spaceId)
-        await requireChannelPermissions({
-          channelId: channel.id,
-          userId: user.id,
-          needed: ["ViewChannel", "SendMessages"],
-        });
-      else if (!(await isChannelRecipient(channel.id, user.id)))
+      if (!(await canTypeInChannel(user.id, channelId)))
         throw new HttpException(
           HttpStatusCode.Forbidden,
-          "You are not part of this channel",
+          "You can't type in this channel",
         );
 
       res.sendStatus(HttpStatusCode.NoContent);
 
-      fireAndForgetAll([
-        {
-          label: "event:TypingStart",
-          run: () =>
-            emitEvent({
-              event: "TypingStart",
-              channel_id: channelId,
-              data: {
-                channelId,
-                userId: user.id,
-              },
-            }),
-        },
-      ]);
+      emitTypingStart(user.id, channelId);
     } catch (err) {
       next(err);
     }

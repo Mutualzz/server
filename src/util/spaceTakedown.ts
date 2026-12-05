@@ -16,6 +16,7 @@ import {
 } from "@mutualzz/util";
 import { eq } from "drizzle-orm";
 import { handOverSpaceThemes } from "./themeSharing.ts";
+import { clearTypingEmojisLater } from "./typingEmojiCleanup.ts";
 
 export async function deleteSpaceAsStaff(
   space: { id: bigint; icon: string | null },
@@ -32,6 +33,7 @@ export async function deleteSpaceAsStaff(
   const spaceId = space.id.toString();
 
   void deleteCache("space", spaceId);
+  clearTypingEmojisLater({ spaceId });
   void deleteCache("spaceMembers", spaceId);
   void invalidateCache("spaceHydrated", spaceId);
 

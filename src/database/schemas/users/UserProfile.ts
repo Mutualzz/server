@@ -13,6 +13,8 @@ import type {
   APIProfileMusic,
   APIProfileTheme,
   APIDisplayNameStyle,
+  APITypingEmojis,
+  TypingEmojiAnimation,
   ProfileBackgroundImageFit,
   APIBadgeSettings,
 } from "@mutualzz/types";
@@ -36,6 +38,8 @@ export const userProfilesTable = pgTable("user_profiles", {
   pageFontFamily: text(),
   theme: jsonb().$type<APIProfileTheme | null>(),
   displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
+  typingEmojis: jsonb().$type<APITypingEmojis | null>(),
+  typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
   badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
 
   profileMusic: jsonb().$type<APIProfileMusic | null>(),

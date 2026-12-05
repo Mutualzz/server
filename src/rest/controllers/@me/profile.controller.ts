@@ -42,6 +42,7 @@ import {
   toProfileMusicFromItunesTrack,
   toMusicSearchTrack,
   assertUserVisible,
+  resolveTypingEmojis,
 } from "@mutualzz/util";
 import {
   isProfileConfigured,
@@ -126,6 +127,8 @@ const toProfileSnapshot = (
     pageFontFamily: profile.pageFontFamily,
     theme: profile.theme,
     displayNameStyle: profile.displayNameStyle,
+    typingEmojis: profile.typingEmojis,
+    typingEmojiAnimation: profile.typingEmojiAnimation,
     badgeSettings: profile.badgeSettings,
     profileMusic: profile.profileMusic,
     blocks: profile.blocks,
@@ -195,6 +198,8 @@ const emptyProfile = (
   pageFontFamily: null,
   theme: null,
   displayNameStyle: null,
+  typingEmojis: null,
+  typingEmojiAnimation: null,
   badgeSettings: null,
   profileMusic: null,
   blocks: [],
@@ -426,6 +431,14 @@ export default class ProfileController {
           body.displayNameStyle === undefined
             ? (existing?.displayNameStyle ?? null)
             : (body.displayNameStyle as APIDisplayNameStyle | null),
+        typingEmojis:
+          body.typingEmojis === undefined
+            ? (existing?.typingEmojis ?? null)
+            : await resolveTypingEmojis(user.id, body.typingEmojis, null),
+        typingEmojiAnimation:
+          body.typingEmojiAnimation === undefined
+            ? (existing?.typingEmojiAnimation ?? null)
+            : body.typingEmojiAnimation,
         badgeSettings:
           body.badgeSettings === undefined
             ? (existing?.badgeSettings ?? null)
@@ -492,6 +505,8 @@ export default class ProfileController {
           .set({
             pronouns,
             displayNameStyle: payload.displayNameStyle,
+            typingEmojis: payload.typingEmojis,
+            typingEmojiAnimation: payload.typingEmojiAnimation,
             badgeSettings: payload.badgeSettings,
           })
           .where(eq(usersTable.id, BigInt(user.id)))

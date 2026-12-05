@@ -9,6 +9,8 @@ import type {
   APIProfileMusic,
   APIProfileTheme,
   APIDisplayNameStyle,
+  APITypingEmojis,
+  TypingEmojiAnimation,
   APIUserProfile,
   ProfileBackgroundImageFit,
   APIBadgeSettings,
@@ -56,6 +58,8 @@ export interface UserProfileRow {
   pageFontFamily: string | null;
   theme: APIProfileTheme | null;
   displayNameStyle: APIDisplayNameStyle | null;
+  typingEmojis: APITypingEmojis | null;
+  typingEmojiAnimation: TypingEmojiAnimation | null;
   badgeSettings: APIBadgeSettings | null;
   profileMusic: APIProfileMusic | null;
   blocks: APIProfileBlock[];
@@ -88,6 +92,8 @@ export function mapUserProfileRow(
     pageFontFamily: row.pageFontFamily,
     theme: row.theme,
     displayNameStyle: row.displayNameStyle,
+    typingEmojis: row.typingEmojis ?? null,
+    typingEmojiAnimation: row.typingEmojiAnimation ?? null,
     badgeSettings: row.badgeSettings,
     profileMusic: row.profileMusic,
     blocks,

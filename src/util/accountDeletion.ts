@@ -21,6 +21,7 @@ import type { StaffActionType } from "@mutualzz/types";
 import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { fireAndForget } from "./fireAndForget.ts";
+import { clearTypingEmojisLater } from "./typingEmojiCleanup.ts";
 import { emitEvent } from "./RabbitMQ.ts";
 import { Snowflake } from "./Snowflake.ts";
 import { deleteStoragePrefix } from "./storage.ts";
@@ -142,6 +143,15 @@ export const hardDeleteUser = async ({
   await handOverSpaceThemes(ownedSpaceIds, { skipAuthorId: userId });
 
   const storagePrefixes = await collectStoragePrefixes(userId, ownedSpaceIds);
+  const authoredSpaceExpressions = await db
+    .select({ id: expressionsTable.id })
+    .from(expressionsTable)
+    .where(
+      and(
+        eq(expressionsTable.authorId, userId),
+        isNotNull(expressionsTable.spaceId),
+      ),
+    );
 
   await db.transaction(async (tx) => {
     await allowLongStatements(tx);
@@ -195,10 +205,14 @@ export const hardDeleteUser = async ({
     deleteCache("user", userIdString),
   ]);
 
+  for (const expression of authoredSpaceExpressions)
+    clearTypingEmojisLater({ expressionId: expression.id.toString() });
+
   for (const spaceId of ownedSpaceIds) {
     const spaceIdString = spaceId.toString();
 
     void deleteCache("space", spaceIdString);
+    clearTypingEmojisLater({ spaceId: spaceIdString });
     void deleteCache("spaceMembers", spaceIdString);
     void invalidateCache("spaceHydrated", spaceIdString);
 

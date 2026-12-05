@@ -30,6 +30,7 @@ import {
   loadUserAssetKeepSources,
   requireSpacePermissions,
   toSpaceProfileAssetSource,
+  resolveTypingEmojis,
 } from "@mutualzz/util";
 import { assertCanViewUserProfile } from "@mutualzz/util/privacy.ts";
 import { normalizeBadgeSettings } from "@mutualzz/bitfield";
@@ -107,6 +108,8 @@ const toAPISpaceProfile = (row: SpaceProfileRow): APISpaceMemberProfile => ({
   pageFontFamily: row.pageFontFamily,
   theme: row.theme,
   displayNameStyle: row.displayNameStyle,
+  typingEmojis: row.typingEmojis ?? null,
+  typingEmojiAnimation: row.typingEmojiAnimation ?? null,
   badgeSettings: row.badgeSettings,
   profileMusic: row.profileMusic,
   blocks: row.blocks,
@@ -126,6 +129,8 @@ const emptySpaceProfile = (
   pageFontFamily: null,
   theme: null,
   displayNameStyle: null,
+  typingEmojis: null,
+  typingEmojiAnimation: null,
   badgeSettings: null,
   profileMusic: null,
   blocks: null,
@@ -143,6 +148,8 @@ const toSpaceProfileSnapshot = (
   pageFontFamily: profile?.pageFontFamily ?? null,
   theme: profile?.theme ?? null,
   displayNameStyle: profile?.displayNameStyle ?? null,
+  typingEmojis: profile?.typingEmojis ?? null,
+  typingEmojiAnimation: profile?.typingEmojiAnimation ?? null,
   badgeSettings: profile?.badgeSettings ?? null,
   profileMusic: profile?.profileMusic ?? null,
   blocks: profile?.blocks ?? null,
@@ -386,6 +393,14 @@ export default class SpaceProfileController {
           body.displayNameStyle === undefined
             ? (existing?.displayNameStyle ?? null)
             : (body.displayNameStyle as APIDisplayNameStyle | null),
+        typingEmojis:
+          body.typingEmojis === undefined
+            ? (existing?.typingEmojis ?? null)
+            : await resolveTypingEmojis(user.id, body.typingEmojis, space.id),
+        typingEmojiAnimation:
+          body.typingEmojiAnimation === undefined
+            ? (existing?.typingEmojiAnimation ?? null)
+            : body.typingEmojiAnimation,
         badgeSettings:
           body.badgeSettings === undefined
             ? (existing?.badgeSettings ?? null)
@@ -418,6 +433,8 @@ export default class SpaceProfileController {
           .set({
             ...nextMemberFields,
             displayNameStyle: payload.displayNameStyle,
+            typingEmojis: payload.typingEmojis,
+            typingEmojiAnimation: payload.typingEmojiAnimation,
           })
           .where(spaceMemberFilter(space.id, user.id));
 

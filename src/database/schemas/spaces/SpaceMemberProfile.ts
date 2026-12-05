@@ -10,6 +10,8 @@ import {
 import type {
   APIBadgeSettings,
   APIDisplayNameStyle,
+  APITypingEmojis,
+  TypingEmojiAnimation,
   APIMobileProfileBlock,
   APIProfileBlock,
   APIProfileMusic,
@@ -30,6 +32,8 @@ export const spaceMemberProfilesTable = pgTable(
     pageFontFamily: text(),
     theme: jsonb().$type<APIProfileTheme | null>(),
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
+    typingEmojis: jsonb().$type<APITypingEmojis | null>(),
+    typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
     badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
     profileMusic: jsonb().$type<APIProfileMusic | null>(),
     blocks: jsonb().$type<APIProfileBlock[] | null>(),

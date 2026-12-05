@@ -18,6 +18,7 @@ import {
   requireSpacePermissions,
   s3Client,
   Snowflake,
+  clearTypingEmojisLater,
 } from "@mutualzz/util";
 import {
   DeleteObjectCommand,
@@ -330,6 +331,8 @@ export default class ExpressionsController {
       await db
         .delete(expressionsTable)
         .where(eq(expressionsTable.id, BigInt(expressionId)));
+
+      clearTypingEmojisLater({ expressionId: String(expression.id) });
 
       res.status(HttpStatusCode.Success).json({
         id: expression.id,

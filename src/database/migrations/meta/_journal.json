@@ -875,6 +875,20 @@
       "when": 1796411168814,
       "tag": "0124_even_gauntlet",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1796453191561,
+      "tag": "0125_strange_catseye",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1796454204454,
+      "tag": "0126_striped_preak",
+      "breakpoints": true
     }
   ],
   "version": "7"
