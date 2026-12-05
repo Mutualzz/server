@@ -31,28 +31,6 @@ export function extractInviteCodesFromContent(content: string): string[] {
   return [...codes];
 }
 
-export function stripInviteUrlsFromContent(
-  content: string | null | undefined,
-  embeddedCodes: Iterable<string>,
-): string | null {
-  if (!content) return content ?? null;
-
-  let result = content;
-  for (const code of embeddedCodes) {
-    const codePattern = new RegExp(
-      `(?:(?:https?:\\/\\/)?(?:www\\.)?(?:mutualzz\\.com|localhost:\\d+)\\/invite\\/|` +
-        `mutualzz:\\/\\/invite\\/)${code}(?![A-Za-z0-9_-])`,
-      "gi",
-    );
-    result = result.replace(codePattern, "");
-  }
-
-  if (result === content) return content;
-
-  result = result.replace(/[^\S\r\n]{2,}/g, " ").trim();
-  return result.length > 0 ? result : null;
-}
-
 export async function mergeCodedLinksFromContent(
   content: string | null | undefined,
   explicitLinks: APICodedLinkInput[],
@@ -178,18 +156,9 @@ export async function hydrateCodedLinks(
 export async function resolveMessageCodedLinks(
   content: string | null | undefined,
   explicitLinks: APICodedLinkInput[],
-): Promise<{ codedLinks: APICodedLink[]; content: string | null }> {
+): Promise<APICodedLink[]> {
   const merged = await mergeCodedLinksFromContent(content, explicitLinks);
-  const codedLinks = await hydrateCodedLinks(merged);
-  const strippedContent = stripInviteUrlsFromContent(
-    content,
-    codedLinks.map((link) => link.code),
-  );
-
-  return {
-    codedLinks,
-    content: strippedContent,
-  };
+  return hydrateCodedLinks(merged);
 }
 
 export function contentHasInviteLinks(content: string | null | undefined) {

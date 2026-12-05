@@ -46,7 +46,10 @@ import {
   validateMessageStickers,
   resolveChannelNotificationsForUsers,
 } from "@mutualzz/util";
-import { type validateMessageBodyPut } from "@mutualzz/validators";
+import {
+  maskMarkdownEscapesAndCode,
+  type validateMessageBodyPut,
+} from "@mutualzz/validators";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { messageFlags } from "@mutualzz/bitfield";
 import { createSystemMessage } from "@mutualzz/util/systemUser";
@@ -402,8 +405,12 @@ export async function createMessage(input: CreateMessageInput) {
       "Failed to create message",
     );
 
+  const mentionSource = sanitizedContent
+    ? maskMarkdownEscapesAndCode(sanitizedContent)
+    : null;
+
   const userMentionMatches: { type: MentionType; id: string }[] = (
-    sanitizedContent?.match(/<@(\d+)>/g) ?? []
+    mentionSource?.match(/<@(\d+)>/g) ?? []
   )
     .map((m) => m.replace(/<@|>/g, ""))
     .filter((id) => id !== user.id)
@@ -413,7 +420,7 @@ export async function createMessage(input: CreateMessageInput) {
     }));
 
   const roleMentionMatches: { type: MentionType; id: string }[] = (
-    sanitizedContent?.match(/<@&(\d+)>/g) ?? []
+    mentionSource?.match(/<@&(\d+)>/g) ?? []
   )
     .map((m) => m.replace(/<@&|>/g, ""))
     .filter((id) => id !== user.id)
@@ -423,11 +430,11 @@ export async function createMessage(input: CreateMessageInput) {
     }));
 
   const everyoneMentions: { type: MentionType; id: string }[] =
-    canMentionEveryone && sanitizedContent?.includes("@everyone")
+    canMentionEveryone && mentionSource?.includes("@everyone")
       ? [{ type: "everyone", id: "0" }]
       : [];
   const hereMentions: { type: MentionType; id: string }[] =
-    canMentionEveryone && sanitizedContent?.includes("@here")
+    canMentionEveryone && mentionSource?.includes("@here")
       ? [{ type: "here", id: "0" }]
       : [];
 
