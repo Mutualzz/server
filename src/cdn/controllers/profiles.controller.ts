@@ -27,7 +27,7 @@ const FONT_CONTENT_TYPES: Record<string, string> = {
 
 type ProfileImageKind = "banner" | "background" | "image";
 
-async function streamObject(
+export async function streamObject(
   key: string,
   res: Response,
   contentType: string,

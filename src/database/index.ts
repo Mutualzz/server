@@ -50,7 +50,7 @@ const makePool = () => {
     connectionString: process.env.DATABASE,
     max: poolSize(),
     statement_timeout: STATEMENT_TIMEOUT_MS,
-    idleTimeoutMillis: isDev ? 0 : 30_000, // close idle clients after 30s
+    idleTimeoutMillis: isDev ? 300_000 : 30_000,
     connectionTimeoutMillis: 10_000, // fail fast if DB not reachable
     keepAlive: true,
   });
