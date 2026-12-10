@@ -147,6 +147,11 @@ const pushContent = async (
         title: "A font in your theme was removed",
         body: `${input.data?.fontName ?? "A font"} is no longer available, so ${input.data?.themeName ?? "your theme"} now uses the default font.`,
       };
+    case "cosmetic_removed":
+      return {
+        title: "A cosmetic was removed",
+        body: `${input.data?.cosmeticName ?? "A cosmetic"} was removed by Mutualzz staff and no longer shows anywhere.`,
+      };
     case "scheduled_sent":
       return null;
   }

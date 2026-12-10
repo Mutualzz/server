@@ -16,6 +16,7 @@ import {
   usersTable,
 } from "@mutualzz/database";
 import { Logger } from "@mutualzz/logger";
+import { handOverAuthoredCosmetics } from "./cosmetics.ts";
 import { handOverAuthoredThemes, handOverSpaceThemes } from "./themeSharing.ts";
 import type { StaffActionType } from "@mutualzz/types";
 import { and, eq, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
@@ -56,6 +57,7 @@ const collectStoragePrefixes = async (
     `avatars/${userId}/`,
     `banners/${userId}/`,
     `profiles/${userId}/`,
+    `cosmetics/${userId}/`,
   ]);
 
   const [posts, themes, expressions] = await Promise.all([
@@ -140,6 +142,7 @@ export const hardDeleteUser = async ({
   const ownedSpaceIds = ownedSpaces.map((space) => space.id);
 
   await handOverAuthoredThemes(userId);
+  await handOverAuthoredCosmetics(userId);
   await handOverSpaceThemes(ownedSpaceIds, { skipAuthorId: userId });
 
   const storagePrefixes = await collectStoragePrefixes(userId, ownedSpaceIds);

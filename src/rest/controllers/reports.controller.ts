@@ -1,4 +1,5 @@
 import {
+  cosmeticsTable,
   db,
   fontsTable,
   messagesTable,
@@ -76,6 +77,14 @@ export default class ReportsController {
             where: eq(fontsTable.id, BigInt(targetId)),
           });
           targetExists = !!font;
+          break;
+        }
+        case "cosmetic": {
+          const cosmetic = await db.query.cosmeticsTable.findFirst({
+            columns: { id: true },
+            where: eq(cosmeticsTable.id, BigInt(targetId)),
+          });
+          targetExists = !!cosmetic;
           break;
         }
       }

@@ -88,6 +88,8 @@ async function loadRest(): Promise<RunningService> {
     await import("../util/GameCatalogSync.ts");
   const { startPendingProfileAssetSweep } =
     await import("../util/profileAssetPending.ts");
+  const { startUnusedCosmeticAssetSweep } =
+    await import("../util/cosmeticAssets.ts");
   const server = new REST.Server();
 
   return {
@@ -95,6 +97,7 @@ async function loadRest(): Promise<RunningService> {
       await server.start();
       startGameCatalogSyncSchedule();
       startPendingProfileAssetSweep();
+      startUnusedCosmeticAssetSweep();
     },
     stop: () => server.stop(),
   };

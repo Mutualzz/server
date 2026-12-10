@@ -12,6 +12,7 @@ import { usersTable } from "../users";
 import { spacesTable } from "./Space";
 import type {
   APIDisplayNameStyle,
+  APIEquippedCosmetics,
   APITypingEmojis,
   TypingEmojiAnimation,
 } from "@mutualzz/types";
@@ -39,6 +40,7 @@ export const spaceMembersTable = pgTable(
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
     typingEmojis: jsonb().$type<APITypingEmojis | null>(),
     typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
+    equippedCosmetics: jsonb().$type<APIEquippedCosmetics | null>(),
 
     flags: bigint("flags", { mode: "bigint" })
       .notNull()

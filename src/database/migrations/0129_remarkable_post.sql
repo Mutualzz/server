@@ -1,0 +1,1 @@
+ALTER TYPE "public"."cosmetic_kind" ADD VALUE 'profileFrame';

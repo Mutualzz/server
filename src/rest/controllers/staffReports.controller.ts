@@ -1,5 +1,6 @@
 import { deleteCache, invalidateCache } from "@mutualzz/cache";
 import {
+  cosmeticsTable,
   db,
   fontsTable,
   messagesTable,
@@ -49,6 +50,7 @@ import {
 import { and, asc, desc, eq, gt, lt } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import { toAPIFont } from "../../util/fontRows.ts";
+import { notifyCosmeticRemoved, toAPICosmetic } from "../../util/cosmetics.ts";
 import { notifyThemeChanged } from "../../util/themeSharing.ts";
 import { dropFontFromThemes } from "../../util/themeFontRemoval.ts";
 
@@ -265,6 +267,30 @@ async function loadReportContent(
         },
       };
     }
+    case "cosmetic": {
+      const cosmetic = await db.query.cosmeticsTable.findFirst({
+        where: eq(cosmeticsTable.id, targetId),
+        with: { author: { columns: reportUserColumns } },
+      });
+
+      if (!cosmetic) {
+        return {
+          type: "unavailable",
+          message: "This cosmetic was deleted or is no longer available",
+        };
+      }
+
+      const { author, ...cosmeticRow } = cosmetic;
+      return {
+        type: "cosmetic",
+        data: {
+          cosmetic: toAPICosmetic(cosmeticRow),
+          author: author
+            ? (normalizeJSON(author) as unknown as APIReportContentUser)
+            : null,
+        },
+      };
+    }
   }
 }
 
@@ -292,6 +318,8 @@ function getAuditTargetId(content: APIReportContent): bigint | null {
         : null;
     case "font":
       return BigInt(content.data.font.ownerId);
+    case "cosmetic":
+      return BigInt(content.data.cosmetic.authorId);
     case "unavailable":
       return null;
   }
@@ -659,6 +687,23 @@ export default class StaffReportsController {
                   includeOwnerThemes: true,
                   notifyOwner: true,
                 }),
+            },
+          ]);
+        }
+      } else if (report.targetType === "cosmetic") {
+        const [cosmetic] = await db
+          .update(cosmeticsTable)
+          .set({ status: "removed", visibility: "private" })
+          .where(eq(cosmeticsTable.id, BigInt(report.targetId)))
+          .returning();
+
+        if (cosmetic) {
+          contentAuthorId = cosmetic.authorId;
+          contentRemoved = true;
+          fireAndForgetAll([
+            {
+              label: "cosmetic:takedown:notify",
+              run: () => notifyCosmeticRemoved(cosmetic),
             },
           ]);
         }

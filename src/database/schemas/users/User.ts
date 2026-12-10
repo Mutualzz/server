@@ -1,6 +1,7 @@
 import type {
   APIBadgeSettings,
   APIDisplayNameStyle,
+  APIEquippedCosmetics,
   APITypingEmojis,
   TypingEmojiAnimation,
   APIPrivateUser,
@@ -35,6 +36,7 @@ export const usersTable = pgTable(
     typingEmojis: jsonb().$type<APITypingEmojis | null>(),
     typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
     badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
+    equippedCosmetics: jsonb().$type<APIEquippedCosmetics | null>(),
 
     defaultAvatar: jsonb().$type<DefaultAvatar>().notNull(),
     avatar: text(),

@@ -8,6 +8,7 @@ export * from "./minecraft";
 export * from "./Theme";
 export * from "./Invite";
 export * from "./Font";
+export * from "./Cosmetic";
 
 // Message
 export * from "./message";
