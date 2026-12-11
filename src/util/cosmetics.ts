@@ -106,6 +106,12 @@ export const assertSpecFitsKind = (
       HttpStatusCode.BadRequest,
       "Only profile frames can change the card corners",
     );
+
+  if (kind !== "profileEffect" && spec.showOnProfilePage != null)
+    throw new HttpException(
+      HttpStatusCode.BadRequest,
+      "Only profile effects can show on the profile page",
+    );
 };
 
 export const assertCosmeticAssetsUsable = async (

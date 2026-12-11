@@ -55,6 +55,7 @@ const categoryPatterns: Record<StaffActionCategory, string> = {
   content: "content.%",
   reports: "report.%",
   changelogs: "changelog.%",
+  status: "status.%",
 };
 
 function paginate<Row>(rows: Row[]) {
