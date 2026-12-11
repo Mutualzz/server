@@ -60,6 +60,7 @@ export interface UserProfileRow {
   displayNameStyle: APIDisplayNameStyle | null;
   typingEmojis: APITypingEmojis | null;
   typingEmojiAnimation: TypingEmojiAnimation | null;
+  typingText: string | null;
   badgeSettings: APIBadgeSettings | null;
   profileMusic: APIProfileMusic | null;
   blocks: APIProfileBlock[];
@@ -94,6 +95,7 @@ export function mapUserProfileRow(
     displayNameStyle: row.displayNameStyle,
     typingEmojis: row.typingEmojis ?? null,
     typingEmojiAnimation: row.typingEmojiAnimation ?? null,
+    typingText: row.typingText ?? null,
     badgeSettings: row.badgeSettings,
     profileMusic: row.profileMusic,
     blocks,

@@ -40,6 +40,7 @@ export const spaceMembersTable = pgTable(
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
     typingEmojis: jsonb().$type<APITypingEmojis | null>(),
     typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
+    typingText: text(),
     equippedCosmetics: jsonb().$type<APIEquippedCosmetics | null>(),
 
     flags: bigint("flags", { mode: "bigint" })

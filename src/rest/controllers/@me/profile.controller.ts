@@ -129,6 +129,7 @@ const toProfileSnapshot = (
     displayNameStyle: profile.displayNameStyle,
     typingEmojis: profile.typingEmojis,
     typingEmojiAnimation: profile.typingEmojiAnimation,
+    typingText: profile.typingText,
     badgeSettings: profile.badgeSettings,
     profileMusic: profile.profileMusic,
     blocks: profile.blocks,
@@ -200,6 +201,7 @@ const emptyProfile = (
   displayNameStyle: null,
   typingEmojis: null,
   typingEmojiAnimation: null,
+  typingText: null,
   badgeSettings: null,
   profileMusic: null,
   blocks: [],
@@ -439,6 +441,10 @@ export default class ProfileController {
           body.typingEmojiAnimation === undefined
             ? (existing?.typingEmojiAnimation ?? null)
             : body.typingEmojiAnimation,
+        typingText:
+          body.typingText === undefined
+            ? (existing?.typingText ?? null)
+            : body.typingText,
         badgeSettings:
           body.badgeSettings === undefined
             ? (existing?.badgeSettings ?? null)
@@ -507,6 +513,7 @@ export default class ProfileController {
             displayNameStyle: payload.displayNameStyle,
             typingEmojis: payload.typingEmojis,
             typingEmojiAnimation: payload.typingEmojiAnimation,
+            typingText: payload.typingText,
             badgeSettings: payload.badgeSettings,
           })
           .where(eq(usersTable.id, BigInt(user.id)))

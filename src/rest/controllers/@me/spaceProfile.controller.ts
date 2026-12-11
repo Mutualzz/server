@@ -110,6 +110,7 @@ const toAPISpaceProfile = (row: SpaceProfileRow): APISpaceMemberProfile => ({
   displayNameStyle: row.displayNameStyle,
   typingEmojis: row.typingEmojis ?? null,
   typingEmojiAnimation: row.typingEmojiAnimation ?? null,
+  typingText: row.typingText ?? null,
   badgeSettings: row.badgeSettings,
   profileMusic: row.profileMusic,
   blocks: row.blocks,
@@ -131,6 +132,7 @@ const emptySpaceProfile = (
   displayNameStyle: null,
   typingEmojis: null,
   typingEmojiAnimation: null,
+  typingText: null,
   badgeSettings: null,
   profileMusic: null,
   blocks: null,
@@ -150,6 +152,7 @@ const toSpaceProfileSnapshot = (
   displayNameStyle: profile?.displayNameStyle ?? null,
   typingEmojis: profile?.typingEmojis ?? null,
   typingEmojiAnimation: profile?.typingEmojiAnimation ?? null,
+  typingText: profile?.typingText ?? null,
   badgeSettings: profile?.badgeSettings ?? null,
   profileMusic: profile?.profileMusic ?? null,
   blocks: profile?.blocks ?? null,
@@ -401,6 +404,10 @@ export default class SpaceProfileController {
           body.typingEmojiAnimation === undefined
             ? (existing?.typingEmojiAnimation ?? null)
             : body.typingEmojiAnimation,
+        typingText:
+          body.typingText === undefined
+            ? (existing?.typingText ?? null)
+            : body.typingText,
         badgeSettings:
           body.badgeSettings === undefined
             ? (existing?.badgeSettings ?? null)
@@ -435,6 +442,7 @@ export default class SpaceProfileController {
             displayNameStyle: payload.displayNameStyle,
             typingEmojis: payload.typingEmojis,
             typingEmojiAnimation: payload.typingEmojiAnimation,
+            typingText: payload.typingText,
           })
           .where(spaceMemberFilter(space.id, user.id));
 

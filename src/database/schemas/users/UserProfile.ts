@@ -40,6 +40,7 @@ export const userProfilesTable = pgTable("user_profiles", {
   displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
   typingEmojis: jsonb().$type<APITypingEmojis | null>(),
   typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
+  typingText: text(),
   badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
 
   profileMusic: jsonb().$type<APIProfileMusic | null>(),

@@ -34,6 +34,7 @@ export const spaceMemberProfilesTable = pgTable(
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
     typingEmojis: jsonb().$type<APITypingEmojis | null>(),
     typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
+    typingText: text(),
     badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
     profileMusic: jsonb().$type<APIProfileMusic | null>(),
     blocks: jsonb().$type<APIProfileBlock[] | null>(),

@@ -35,6 +35,7 @@ export const usersTable = pgTable(
     displayNameStyle: jsonb().$type<APIDisplayNameStyle | null>(),
     typingEmojis: jsonb().$type<APITypingEmojis | null>(),
     typingEmojiAnimation: text().$type<TypingEmojiAnimation>(),
+    typingText: text(),
     badgeSettings: jsonb().$type<APIBadgeSettings | null>(),
     equippedCosmetics: jsonb().$type<APIEquippedCosmetics | null>(),
 
