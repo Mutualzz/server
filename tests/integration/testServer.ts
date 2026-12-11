@@ -88,6 +88,8 @@ interface TestServerOptions {
   voice?: boolean;
   secondGateway?: boolean;
   extraGateways?: number;
+  uploadLimitBytes?: number;
+  monitorApiUrl?: string;
 }
 
 export const startTestServer = async ({
@@ -95,6 +97,8 @@ export const startTestServer = async ({
   voice = false,
   secondGateway = false,
   extraGateways = secondGateway ? 1 : 0,
+  uploadLimitBytes,
+  monitorApiUrl,
 }: TestServerOptions = {}) => {
   const startsRealtime = realtime || voice || extraGateways > 0;
   const containers: string[] = [];
@@ -163,6 +167,13 @@ export const startTestServer = async ({
       MIN_DESKTOP_VERSION: "6.30.0",
       MIN_DESKTOP_RUST_VERSION: "7.0.0-beta.2",
       MIN_MOBILE_VERSION: "typo",
+      ...(uploadLimitBytes !== undefined && {
+        UPLOAD_DAILY_LIMIT_BYTES: String(uploadLimitBytes),
+      }),
+      ...(monitorApiUrl !== undefined && {
+        MONITOR_API_URL: monitorApiUrl,
+        MONITOR_ADMIN_TOKEN: MONITOR_ADMIN_TOKEN,
+      }),
       AWS_ENDPOINT: "http://127.0.0.1:1",
       AWS_BUCKET: "test",
       AWS_ACCESS_KEY: "test",
@@ -327,6 +338,8 @@ export const SPACE_ID = "1000";
 export const ADMIN_ROLE_ID = "1001";
 export const OPEN_CHANNEL_ID = "2000";
 export const HIDDEN_CHANNEL_ID = "2001";
+export const MONITOR_ADMIN_TOKEN = "test-monitor-token";
+
 export const USER_IDS = {
   owner: "1",
   admin: "2",

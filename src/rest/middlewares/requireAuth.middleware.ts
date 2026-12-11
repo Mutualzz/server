@@ -5,7 +5,7 @@ const PUBLIC_ROUTES: { methods: string[]; pattern: RegExp }[] = [
   { methods: ["GET", "POST"], pattern: /^\/auth(\/[^/]+){1,2}$/i },
   { methods: ["POST"], pattern: /^\/oauth\/connections\/complete$/i },
   { methods: ["POST"], pattern: /^\/appeals$/i },
-  { methods: ["GET"], pattern: /^\/health$/i },
+  { methods: ["GET"], pattern: /^\/health(\/(live|ready|processes))?$/i },
   { methods: ["GET"], pattern: /^\/client-versions$/i },
   { methods: ["GET"], pattern: /^\/index\/ack$/i },
   { methods: ["GET"], pattern: /^\/invites\/[^/]+$/i },
