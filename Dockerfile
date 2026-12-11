@@ -12,6 +12,8 @@ RUN pnpm build:server
 
 FROM base AS deploy
 ENV NODE_ENV=production
+ARG GIT_SHA
+ENV GIT_SHA=$GIT_SHA
 ENV UV_THREADPOOL_SIZE=16
 WORKDIR /app
 COPY --from=build /app /app

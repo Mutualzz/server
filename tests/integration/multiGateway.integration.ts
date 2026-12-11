@@ -64,6 +64,53 @@ after(async () => {
 });
 
 describe("two gateway processes", () => {
+  test("the process health route counts each process and fails on missing services", async () => {
+    let response = await server.request("GET", "/health/processes");
+    for (
+      let i = 0;
+      i < 20 && response.body?.services?.gateway?.alive !== 2;
+      i++
+    ) {
+      await delay(250);
+      response = await server.request("GET", "/health/processes");
+    }
+
+    assert.equal(response.status, 503);
+    assert.equal(response.body.status, "fail");
+    assert.equal(response.body.services.gateway.alive, 2);
+    assert.equal(response.body.services.rest.alive, 1);
+    assert.equal(response.body.services.cdn.alive, 0);
+    assert.equal(response.body.services.cdn.expected, 1);
+    assert.equal(typeof response.body.services.gateway.clients, "number");
+  });
+
+  test("live and ready health report version, commit and per-check latency", async () => {
+    const gatewayHttp = server.secondGatewayUrl
+      .replace("ws://", "http://")
+      .split("/?")[0];
+
+    for (const base of [server.restUrl, gatewayHttp]) {
+      const live = await fetch(`${base}/health/live`);
+      const liveBody = await live.json();
+      assert.equal(live.status, 200);
+      assert.equal(liveBody.status, "ok");
+      assert.match(liveBody.version, /^\d+\.\d+\.\d+/);
+      assert.equal(liveBody.commit, null);
+      assert.equal(liveBody.checks, undefined);
+
+      const ready = await fetch(`${base}/health/ready`);
+      const readyBody = await ready.json();
+      assert.equal(ready.status, 200);
+      assert.equal(readyBody.status, "ok");
+      assert.equal(readyBody.checks.database.status, "ok");
+      assert.equal(readyBody.checks.redis.status, "ok");
+      assert.equal(typeof readyBody.checks.database.ms, "number");
+
+      const legacy = await fetch(`${base}/health`);
+      assert.equal((await legacy.json()).status, "ok");
+    }
+  });
+
   test("a message reaches people on both processes", async () => {
     const first = await identify(server.gatewayUrl, tokens.member);
     const second = await identify(server.secondGatewayUrl, tokens.admin);

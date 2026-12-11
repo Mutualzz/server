@@ -10,7 +10,9 @@ import {
   SERVICE_NAMES,
   type ServiceName,
   settleBackgroundTasks,
+  startProcessHeartbeat,
   startServiceCalls,
+  stopProcessHeartbeat,
   stopServiceCalls,
   withTimeout,
 } from "@mutualzz/util";
@@ -55,6 +57,9 @@ async function shutdown(signal: string) {
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
 
+  await stopProcessHeartbeat().catch((error) => {
+    logger.warn("Failed to clear heartbeat", error);
+  });
   await Promise.all([
     stopService("rest"),
     stopService("cdn"),
@@ -173,6 +178,8 @@ async function main() {
       }),
     ...[...running.values()].map((service) => service.start()),
   ]);
+
+  startProcessHeartbeat(names);
 }
 
 main().catch((error) => {

@@ -1,13 +1,18 @@
 import { HttpStatusCode } from "@mutualzz/types";
-import { createRouter } from "@mutualzz/util";
+import { createRouter, liveHealth } from "@mutualzz/util";
+import type { Response } from "express";
 
 const router = createRouter();
 
-router.get("/", (_, res) => {
+const sendLive = (_: unknown, res: Response) => {
   res
     .set("Cache-Control", "no-cache, no-store, must-revalidate")
     .status(HttpStatusCode.Success)
-    .json({ status: "ok", uptime: process.uptime() });
-});
+    .json({ ...liveHealth(), checks: {} });
+};
+
+router.get("/", sendLive);
+router.get("/live", sendLive);
+router.get("/ready", sendLive);
 
 export default router;

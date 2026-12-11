@@ -1,9 +1,11 @@
 x-server: &server
   build:
-    context: ../..
+    context: .
     dockerfile: apps/server/Dockerfile
+    args:
+      GIT_SHA: ${DOKPLOY_COMMIT_HASH:-}
   image: mutualzz-server
-  env_file: .env
+  env_file: apps/server/.env
   restart: unless-stopped
   networks:
     - dokploy-network
@@ -13,6 +15,7 @@ services:
     <<: *server
     environment:
       SERVICES: rest
+      GATEWAY_REPLICAS: ${GATEWAY_REPLICAS:-1}
 
   gateway:
     <<: *server

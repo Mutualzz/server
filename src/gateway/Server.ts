@@ -1,5 +1,10 @@
 import { pool } from "@mutualzz/database";
-import { onEventStreamLost, withTimeout } from "@mutualzz/util";
+import {
+  liveHealth,
+  onEventStreamLost,
+  runHealthChecks,
+  setHeartbeatDetails,
+} from "@mutualzz/util";
 import http, { type Server as HttpServer, type ServerResponse } from "http";
 import { setTimeout as delay } from "timers/promises";
 import { WebSocketServer } from "ws";
@@ -34,7 +39,13 @@ export class Server {
     this.port = Number(port);
 
     this.server = http.createServer((req, res) => {
-      if (req.url?.split("?")[0] === "/health") {
+      const requestPath = req.url?.split("?")[0];
+      if (requestPath === "/health/live") {
+        this.sendHealth(res, 200, liveHealth());
+        return;
+      }
+
+      if (requestPath === "/health" || requestPath === "/health/ready") {
         void this.handleHealth(res);
         return;
       }
@@ -55,47 +66,41 @@ export class Server {
     });
 
     this.ws.on("connection", Connection);
+    setHeartbeatDetails("gateway", () => ({ clients: this.ws.clients.size }));
     this.ws.on("error", (err) => {
       logger.error(`WebSocket error: ${err}`);
     });
   }
 
   private async handleHealth(res: ServerResponse) {
-    const [databaseCheck, redisCheck] = await Promise.allSettled([
-      withTimeout(pool.query("SELECT 1"), 2000),
-      withTimeout(redis.ping(), 2000),
-    ]);
+    const { healthy, failures, body } = await runHealthChecks({
+      database: () => pool.query("SELECT 1"),
+      redis: () => redis.ping(),
+      pubsub: () => {
+        if (PresenceService.subscriberStatus !== "ready")
+          throw new Error(`subscriber ${PresenceService.subscriberStatus}`);
+      },
+    });
 
-    const checks = {
-      database: databaseCheck.status === "fulfilled" ? "ok" : "error",
-      redis: redisCheck.status === "fulfilled" ? "ok" : "error",
-      pubsub: PresenceService.subscriberStatus === "ready" ? "ok" : "error",
-    };
+    if (!healthy)
+      logger.error(
+        `Health check failed: ${Object.keys(failures).join(", ")}`,
+        failures,
+      );
 
-    const healthy = Object.values(checks).every((check) => check === "ok");
+    this.sendHealth(res, healthy ? 200 : 503, {
+      ...body,
+      clients: this.ws.clients.size,
+    });
+  }
 
-    if (!healthy) {
-      logger.error(`Health check failed: ${JSON.stringify(checks)}`, {
-        database:
-          databaseCheck.status === "rejected" ? databaseCheck.reason : null,
-        redis: redisCheck.status === "rejected" ? redisCheck.reason : null,
-        pubsub: PresenceService.subscriberStatus,
-      });
-    }
-
+  private sendHealth(res: ServerResponse, statusCode: number, body: object) {
     res
-      .writeHead(healthy ? 200 : 503, {
+      .writeHead(statusCode, {
         "Content-Type": "application/json",
         "Cache-Control": "no-cache, no-store, must-revalidate",
       })
-      .end(
-        JSON.stringify({
-          status: healthy ? "ok" : "fail",
-          uptime: process.uptime(),
-          clients: this.ws.clients.size,
-          ...checks,
-        }),
-      );
+      .end(JSON.stringify(body));
   }
 
   async start() {

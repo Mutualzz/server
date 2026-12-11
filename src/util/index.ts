@@ -8,6 +8,8 @@ export * from "./Helpers";
 export * from "./JSON";
 export * from "./RabbitMQ";
 export * from "./Services";
+export * from "./ProcessHeartbeat";
+export * from "./Health";
 export * from "./SharedPayload";
 export * from "./Redis";
 export * from "./S3";

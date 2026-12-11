@@ -43,7 +43,7 @@ export class Server {
 
   private initLoggerMiddleware() {
     this.app.use((req, res, next) => {
-      if (req.path === "/health") {
+      if (req.path.startsWith("/health")) {
         return next();
       }
 

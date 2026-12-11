@@ -1,9 +1,11 @@
 services:
   server:
     build:
-      context: ../..
+      context: .
       dockerfile: apps/server/Dockerfile
-    env_file: .env
+      args:
+        GIT_SHA: ${DOKPLOY_COMMIT_HASH:-}
+    env_file: apps/server/.env
     restart: unless-stopped
     networks:
       - dokploy-network
