@@ -1,10 +1,16 @@
 import { scanUploads, upload } from "@mutualzz/rest";
 import MeController from "@mutualzz/rest/controllers/@me/index.controller";
+import UploadQuotaController from "@mutualzz/rest/controllers/@me/uploadQuota.controller";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
 const router = createRouter();
 
 router.get("/", createLimiter(60_000, 60), MeController.getSelf);
+router.get(
+  "/upload-quota",
+  createLimiter(60_000, 60),
+  UploadQuotaController.get,
+);
 router.patch(
   "/",
   createLimiter(60_000, 5),

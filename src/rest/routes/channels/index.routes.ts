@@ -5,6 +5,7 @@ import ReactionsController from "@mutualzz/rest/controllers/reactions.controller
 import ScheduledMessagesController from "@mutualzz/rest/controllers/scheduledMessages.controller.ts";
 import { createLimiter, createRouter } from "@mutualzz/util";
 import { attachmentUpload, scanUploads, upload } from "@mutualzz/rest";
+import uploadQuotaMiddleware from "@mutualzz/rest/middlewares/uploadQuota.middleware";
 import DMsController from "@mutualzz/rest/controllers/channels/dms.controller.ts";
 
 const router = createRouter();
@@ -86,6 +87,7 @@ router.delete(
 router.post(
   "/:channelId/messages",
   createLimiter(5_000, 10),
+  uploadQuotaMiddleware,
   attachmentUpload.array("attachments", 10),
   scanUploads,
   MessagesController.create,
@@ -93,6 +95,7 @@ router.post(
 router.post(
   "/:channelId/scheduled-messages",
   createLimiter(10_000, 10),
+  uploadQuotaMiddleware,
   attachmentUpload.array("attachments", 10),
   scanUploads,
   ScheduledMessagesController.create,

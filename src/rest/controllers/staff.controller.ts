@@ -63,6 +63,7 @@ import {
 import { and, asc, desc, eq, gt, ilike, lt, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import bcrypt from "bcrypt";
+import { getUploadQuota, hasExemptUserFlag } from "@mutualzz/util/uploadQuota";
 
 const UNVERIFIED_FILTER = "Unverified";
 const VERIFY_REMINDER_COOLDOWN_SECONDS = 60 * 60;
@@ -139,9 +140,14 @@ export default class StaffController {
         where: eq(usersTable.id, BigInt(user.id)),
       });
 
+      const uploadQuota = await getUploadQuota(
+        user.id,
+        hasExemptUserFlag(user.flags),
+      );
+
       res
         .status(HttpStatusCode.Success)
-        .json({ ...user, lastSeenAt: seen?.lastSeenAt ?? null });
+        .json({ ...user, lastSeenAt: seen?.lastSeenAt ?? null, uploadQuota });
     } catch (err) {
       next(err);
     }
