@@ -225,7 +225,10 @@ export const gifTagsLRU = new LRUCache<string, any>({
   ttl: 1000 * 60 * 60, // 1 hour
 });
 
-export const gameIconLRU = new LRUCache<string, { iconImageId: string; iconUrl: string }>({
+export const gameIconLRU = new LRUCache<
+  string,
+  { iconImageId: string; iconUrl: string }
+>({
   max: 500,
   ttl: 1000 * 60 * 60 * 24 * 7,
 });

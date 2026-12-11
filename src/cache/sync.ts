@@ -26,6 +26,7 @@ const LOCAL_ONLY_CACHES: ReadonlySet<CacheName> = new Set<CacheName>([
   "expressions",
   "externalImage",
   "profileImage",
+  "roleIcon",
   "spaceIcon",
   "themeBackground",
 ]);

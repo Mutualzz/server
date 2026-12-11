@@ -32,6 +32,13 @@ export const channelIconCache = new LRUCache<string, Uint8Array>({
   ttl: 1000 * 60 * 60 * 24, // 1 day
 });
 
+export const roleIconCache = new LRUCache<string, Uint8Array>({
+  max: 300,
+  maxSize: 32 * MEGABYTE,
+  sizeCalculation: imageBytes,
+  ttl: 1000 * 60 * 60 * 24, // 1 day
+});
+
 export const expressionsCache = new LRUCache<string, Uint8Array>({
   max: 300,
   maxSize: 64 * MEGABYTE,

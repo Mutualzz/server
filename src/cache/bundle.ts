@@ -44,6 +44,7 @@ import {
   expressionsCache,
   externalImageCache,
   profileImageCache,
+  roleIconCache,
   spaceIconCache,
   themeBackgroundCache,
 } from "./cdn";
@@ -54,6 +55,7 @@ export const caches = {
   defaultAvatar: defaultAvatarCache,
   spaceIcon: spaceIconCache,
   channelIcon: channelIconCache,
+  roleIcon: roleIconCache,
   expressions: expressionsCache,
   profileImage: profileImageCache,
   themeBackground: themeBackgroundCache,

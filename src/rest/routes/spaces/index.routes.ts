@@ -178,6 +178,18 @@ router.patch(
   createLimiter(60_000, 30),
   RolesController.update,
 );
+router.put(
+  "/:spaceId/roles/:roleId/icon",
+  createLimiter(60_000, 15),
+  upload.single("icon"),
+  scanUploads,
+  RolesController.setIcon,
+);
+router.delete(
+  "/:spaceId/roles/:roleId/icon",
+  createLimiter(60_000, 15),
+  RolesController.removeIcon,
+);
 router.get(
   "/:spaceId/roles",
   createLimiter(60_000, 60),

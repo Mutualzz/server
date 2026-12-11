@@ -3,11 +3,13 @@ import {
     bigint,
     boolean,
     index,
+    jsonb,
     pgTable,
     smallint,
     text,
     timestamp,
 } from "drizzle-orm/pg-core";
+import type { APIRoleStyle } from "@mutualzz/types";
 import { spacesTable } from "./Space";
 
 export const rolesTable = pgTable(
@@ -30,6 +32,9 @@ export const rolesTable = pgTable(
             .default(sql`0`),
         position: smallint().notNull().default(0),
         color: text().notNull().default(`#99aab5`),
+        icon: text(),
+        unicodeEmoji: text(),
+        style: jsonb().$type<APIRoleStyle>(),
         mentionable: boolean().notNull().default(false),
         flags: bigint("flags", { mode: "bigint" })
             .notNull()

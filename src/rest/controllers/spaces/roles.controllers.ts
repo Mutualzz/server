@@ -1,30 +1,48 @@
 import {
   db,
+  expressionsTable,
   rolesTable,
   spaceMemberRolesTable,
   spaceMembersTable,
   usersTable,
 } from "@mutualzz/database";
-import { type APIRole, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
+  type APIRole,
+  ExpressionType,
+  HttpException,
+  HttpStatusCode,
+} from "@mutualzz/types";
+import {
+  bucketName,
   emitEvent,
   execNormalized,
   execNormalizedMany,
   fireAndForgetAll,
+  generateHash,
   getMember,
   getSpace,
   getSpaceHydrated,
   requireSpacePermissions,
+  s3Client,
   Snowflake,
 } from "@mutualzz/util";
 import {
+  imageFileValidator,
   ROLE_MEMBERS_PAGE_SIZE,
+  validateRoleIcon,
   validateRoleMembersQuery,
   validateRoleParams,
   validateRoleUpdate,
   validateSpaceParam,
+  zMultipartCrop,
 } from "@mutualzz/validators";
-import { and, asc, count, eq, gt, sql } from "drizzle-orm";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+} from "@aws-sdk/client-s3";
+import sharp from "sharp";
+import { and, asc, count, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
   assertEveryoneUpdateRules,
@@ -367,6 +385,18 @@ export default class RolesController {
           label: "voice:recheck",
           run: () => VoiceRemote.scheduleVoiceRecheck(space.id),
         },
+        ...(role.icon
+          ? [
+              {
+                label: "s3:delete:roleIcon",
+                run: () =>
+                  RolesController.deleteStoredRoleIcon(
+                    String(role.id),
+                    role.icon!,
+                  ),
+              },
+            ]
+          : []),
         {
           label: "event:RoleDelete",
           run: () =>
@@ -433,7 +463,7 @@ export default class RolesController {
       if (!role)
         throw new HttpException(HttpStatusCode.NotFound, "Role not found");
 
-      const { name, color, position, mentionable, hoist, allow, deny } =
+      const { name, color, style, position, mentionable, hoist, allow, deny } =
         validateRoleUpdate.parse(req.body);
 
       assertEveryoneUpdateRules(spaceId, role, { name, position });
@@ -493,6 +523,7 @@ export default class RolesController {
         .set({
           name: name ?? role.name,
           color: color ?? role.color,
+          style: style === undefined ? (role.style ?? null) : style,
           position: position ?? role.position,
           mentionable: mentionable ?? role.mentionable,
           hoist: hoist ?? role.hoist,
@@ -547,6 +578,262 @@ export default class RolesController {
           run: () => invalidateCache("spaceHydrated", spaceId),
         },
       ]);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  private static async loadIconEditableRole(req: Request) {
+    const { user } = req;
+    const { spaceId, roleId } = validateRoleParams.parse(req.params);
+
+    const space = await getSpaceHydrated(spaceId);
+    if (!space)
+      throw new HttpException(HttpStatusCode.NotFound, "Space not found");
+
+    const { permissions: actorPermissions } = await requireSpacePermissions({
+      spaceId,
+      userId: user.id,
+      needed: ["ManageRoles"],
+    });
+
+    const role = await execNormalized<APIRole | null>(
+      db
+        .select()
+        .from(rolesTable)
+        .where(
+          and(
+            eq(rolesTable.id, BigInt(roleId)),
+            eq(rolesTable.spaceId, BigInt(spaceId)),
+          ),
+        )
+        .then((res) => (res.length ? res[0] : null)),
+    );
+
+    if (!role)
+      throw new HttpException(HttpStatusCode.NotFound, "Role not found");
+
+    if (String(role.id) === String(spaceId))
+      throw new HttpException(
+        HttpStatusCode.BadRequest,
+        "The default role cannot have an icon",
+      );
+
+    const actorIsOwner = String(user.id) === String(space.ownerId);
+    const actorIsAdmin =
+      (actorPermissions.bits & permissionFlags.Administrator) ===
+      permissionFlags.Administrator;
+
+    if (!actorIsOwner && !actorIsAdmin) {
+      const actorTopPos = await getActorTopRolePosition(
+        String(spaceId),
+        String(user.id),
+      );
+
+      assertHierarchyCanAffectRole(
+        actorIsOwner,
+        actorIsAdmin,
+        actorTopPos,
+        role.position,
+      );
+    }
+
+    return { space, role };
+  }
+
+  private static async storeRoleIcon(
+    roleId: string,
+    buffer: Buffer | Uint8Array,
+    isGif: boolean,
+  ) {
+    const iconHash = generateHash(buffer, isGif);
+    const storedExt = isGif ? "gif" : "png";
+
+    await s3Client.send(
+      new PutObjectCommand({
+        Bucket: bucketName,
+        Body: buffer,
+        Key: `icons/roles/${roleId}/${iconHash}.${storedExt}`,
+        ContentType: isGif ? "image/gif" : "image/png",
+      }),
+    );
+
+    return iconHash;
+  }
+
+  private static async deleteStoredRoleIcon(roleId: string, icon: string) {
+    const ext = icon.startsWith("a_") ? "gif" : "png";
+    try {
+      await s3Client.send(
+        new DeleteObjectCommand({
+          Bucket: bucketName,
+          Key: `icons/roles/${roleId}/${icon}.${ext}`,
+        }),
+      );
+    } catch {}
+  }
+
+  private static async saveRoleIcon(
+    res: Response,
+    spaceId: string,
+    role: APIRole,
+    values: { icon: string | null; unicodeEmoji: string | null },
+  ) {
+    const updatedRole = await db
+      .update(rolesTable)
+      .set(values)
+      .where(
+        and(
+          eq(rolesTable.id, BigInt(role.id)),
+          eq(rolesTable.spaceId, BigInt(spaceId)),
+        ),
+      )
+      .returning()
+      .then((rows) => (rows.length ? rows[0] : null));
+
+    if (!updatedRole)
+      throw new HttpException(
+        HttpStatusCode.InternalServerError,
+        "Failed to update role icon",
+      );
+
+    res.status(HttpStatusCode.Success).json(updatedRole);
+
+    fireAndForgetAll([
+      {
+        label: "event:RoleUpdate",
+        run: () =>
+          emitEvent({
+            event: "RoleUpdate",
+            space_id: spaceId,
+            data: updatedRole,
+          }),
+      },
+      {
+        label: "cache:invalidate:memberRoles",
+        run: () => invalidateCache("memberRoles", spaceId),
+      },
+      {
+        label: "cache:invalidate:spaceHydrated",
+        run: () => invalidateCache("spaceHydrated", spaceId),
+      },
+      ...(role.icon && role.icon !== values.icon
+        ? [
+            {
+              label: "s3:delete:roleIcon",
+              run: () =>
+                RolesController.deleteStoredRoleIcon(
+                  String(role.id),
+                  role.icon!,
+                ),
+            },
+          ]
+        : []),
+    ]);
+  }
+
+  static async setIcon(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { space, role } = await RolesController.loadIconEditableRole(req);
+      const spaceId = String(space.id);
+      const roleId = String(role.id);
+
+      const iconFile = imageFileValidator.optional().parse(req.file);
+
+      if (iconFile) {
+        const isGif = iconFile.mimetype === "image/gif";
+        let buffer: Buffer | Uint8Array = iconFile.buffer;
+
+        if (isGif) {
+          const crop = zMultipartCrop
+            .optional()
+            .parse(req.body.crop || undefined);
+          if (crop) {
+            buffer = await sharp(buffer, { animated: true })
+              .extract({
+                left: crop.x,
+                top: crop.y,
+                width: crop.width,
+                height: crop.height,
+              })
+              .toBuffer();
+          }
+        }
+
+        const icon = await RolesController.storeRoleIcon(roleId, buffer, isGif);
+        await RolesController.saveRoleIcon(res, spaceId, role, {
+          icon,
+          unicodeEmoji: null,
+        });
+        return;
+      }
+
+      const body = validateRoleIcon.parse(req.body);
+
+      if ("unicodeEmoji" in body) {
+        await RolesController.saveRoleIcon(res, spaceId, role, {
+          icon: null,
+          unicodeEmoji: body.unicodeEmoji,
+        });
+        return;
+      }
+
+      const expression = await db.query.expressionsTable.findFirst({
+        where: and(
+          eq(expressionsTable.id, BigInt(body.emojiId)),
+          eq(expressionsTable.type, ExpressionType.Emoji),
+          or(
+            eq(expressionsTable.spaceId, BigInt(spaceId)),
+            and(
+              isNull(expressionsTable.spaceId),
+              eq(expressionsTable.authorId, BigInt(req.user.id)),
+            ),
+          ),
+        ),
+      });
+
+      if (!expression)
+        throw new HttpException(HttpStatusCode.NotFound, "Emoji not found");
+
+      const isGif = expression.assetHash.startsWith("a_");
+      const ext = isGif ? "gif" : "png";
+
+      let emojiBuffer: Uint8Array;
+      try {
+        const { Body } = await s3Client.send(
+          new GetObjectCommand({
+            Bucket: bucketName,
+            Key: `expressions/${expression.id}/${expression.assetHash}.${ext}`,
+          }),
+        );
+        if (!Body) throw new Error("Empty body");
+        emojiBuffer = await Body.transformToByteArray();
+      } catch {
+        throw new HttpException(HttpStatusCode.NotFound, "Emoji not found");
+      }
+
+      const icon = await RolesController.storeRoleIcon(
+        roleId,
+        emojiBuffer,
+        isGif,
+      );
+      await RolesController.saveRoleIcon(res, spaceId, role, {
+        icon,
+        unicodeEmoji: null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async removeIcon(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { space, role } = await RolesController.loadIconEditableRole(req);
+
+      await RolesController.saveRoleIcon(res, String(space.id), role, {
+        icon: null,
+        unicodeEmoji: null,
+      });
     } catch (err) {
       next(err);
     }
