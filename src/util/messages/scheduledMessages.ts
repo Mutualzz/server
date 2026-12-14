@@ -5,6 +5,7 @@ import {
   type APIPrivateUser,
   type APIScheduledMessage,
   ChannelType,
+  isThreadChannelType,
   HttpException,
   HttpStatusCode,
 } from "@mutualzz/types";
@@ -79,7 +80,8 @@ export const assertCanScheduleIn = async (
   const isSendable =
     isDirect ||
     channel.type === ChannelType.Text ||
-    channel.type === ChannelType.Voice;
+    channel.type === ChannelType.Voice ||
+    isThreadChannelType(channel.type);
 
   if (!isSendable)
     throw new HttpException(
@@ -156,6 +158,7 @@ const sendScheduledMessage = async (row: ScheduledMessageRow) => {
       sharedPostId: row.sharedPostId?.toString(),
       codedLinks: row.codedLinks,
       preparedAttachments: row.attachments,
+      skipSlowmode: true,
     });
 
     await db

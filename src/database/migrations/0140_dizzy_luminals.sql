@@ -1,0 +1,1 @@
+ALTER TABLE "channels" ADD COLUMN "rateLimitPerUser" integer DEFAULT 0 NOT NULL;

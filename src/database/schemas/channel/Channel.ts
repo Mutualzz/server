@@ -1,72 +1,73 @@
 import { sql } from "drizzle-orm";
 import {
-    bigint,
-    boolean,
-    index,
-    pgTable,
-    smallint,
-    text,
-    timestamp,
-    uniqueIndex,
+  bigint,
+  boolean,
+  index,
+  integer,
+  pgTable,
+  smallint,
+  text,
+  timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { spacesTable } from "../spaces";
 import { usersTable } from "../users";
 
 export const channelsTable = pgTable(
-    "channels",
-    {
-        id: bigint({ mode: "bigint" }).primaryKey(),
-        type: smallint().notNull(),
+  "channels",
+  {
+    id: bigint({ mode: "bigint" }).primaryKey(),
+    type: smallint().notNull(),
 
-        spaceId: bigint({ mode: "bigint" }).references(() => spacesTable.id, {
-            onDelete: "cascade",
-        }),
+    spaceId: bigint({ mode: "bigint" }).references(() => spacesTable.id, {
+      onDelete: "cascade",
+    }),
 
-        name: text(),
+    name: text(),
 
-        // This will be assigned if the channel is a Group DMChannel
-        ownerId: bigint({ mode: "bigint" }).references(() => usersTable.id, {
-            onDelete: "set null",
-        }),
-        topic: text(),
-        position: smallint().notNull().default(0),
-        parentId: bigint({ mode: "bigint" }).references(
-            (): any => channelsTable.id,
-            {
-                onDelete: "set null",
-            },
-        ),
+    // This will be assigned if the channel is a Group DMChannel
+    ownerId: bigint({ mode: "bigint" }).references(() => usersTable.id, {
+      onDelete: "set null",
+    }),
+    topic: text(),
+    position: smallint().notNull().default(0),
+    parentId: bigint({ mode: "bigint" }).references(
+      (): any => channelsTable.id,
+      {
+        onDelete: "set null",
+      },
+    ),
 
-        icon: text(),
+    icon: text(),
 
-        nsfw: boolean().notNull().default(false),
+    nsfw: boolean().notNull().default(false),
 
-        flags: bigint({ mode: "bigint" })
-            .notNull()
-            .default(sql`0`),
+    rateLimitPerUser: integer().notNull().default(0),
 
-        lastMessageId: bigint({ mode: "bigint" }),
+    flags: bigint({ mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
 
-        createdAt: timestamp({ withTimezone: true, mode: "date" })
-            .notNull()
-            .defaultNow(),
+    lastMessageId: bigint({ mode: "bigint" }),
 
-        updatedAt: timestamp({ withTimezone: true, mode: "date" })
-            .defaultNow()
-            .notNull()
-            .$onUpdate(() => new Date()),
-    },
-    (table) => [
-        uniqueIndex("channel_space_parent_position_uq").on(
-            table.spaceId,
-            table.parentId,
-            table.position,
-        ),
-        index("channel_space_id_idx").on(table.spaceId),
-        index("channel_owner_id_idx").on(table.ownerId),
-        index("channel_parent_id_idx").on(table.parentId),
-        index("channel_created_at_idx").on(table.createdAt),
-        index("channel_type_idx").on(table.type),
-        index("channel_last_message_id_idx").on(table.lastMessageId),
-    ],
+    createdAt: timestamp({ withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+
+    updatedAt: timestamp({ withTimezone: true, mode: "date" })
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("channel_space_parent_position_uq")
+      .on(table.spaceId, table.parentId, table.position)
+      .where(sql`${table.type} not in (5, 6)`),
+    index("channel_space_id_idx").on(table.spaceId),
+    index("channel_owner_id_idx").on(table.ownerId),
+    index("channel_parent_id_idx").on(table.parentId),
+    index("channel_created_at_idx").on(table.createdAt),
+    index("channel_type_idx").on(table.type),
+    index("channel_last_message_id_idx").on(table.lastMessageId),
+  ],
 );

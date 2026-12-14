@@ -1,3 +1,8 @@
+import {
+  addMentionedThreadMembers,
+  getThreadMetadataRow,
+  recordThreadMessage,
+} from "../threads";
 import { getCache, invalidateCache, setCache } from "@mutualzz/cache";
 import {
   channelRecipientsTable,
@@ -18,6 +23,7 @@ import {
   ChannelType,
   HttpException,
   HttpStatusCode,
+  isThreadChannelType,
   type MentionType,
   MessageType,
   shouldIncrementMentionCount,
@@ -63,9 +69,20 @@ import { PresenceService } from "@mutualzz/gateway/presence/Presence.service";
 import { unavailableLike } from "@mutualzz/gateway/util/Calculations";
 import { type z } from "zod";
 import { isUnpublishedPost } from "../postVisibility.ts";
+import { isNsfwChannel, isNsfwChannelId } from "../nsfw.ts";
+import { screenEmbeds } from "../nsfwScan/linkPreviewCheck.ts";
 import { uploadMessageAttachments } from "./attachments.ts";
+import {
+  prepareUploadedMedia,
+  queueAttachmentScans,
+} from "../nsfwScan/scans.ts";
 import { bigintArray } from "../bigintArray.ts";
 import { filterMessageRecipients } from "./messageRecipients.ts";
+import {
+  assertSlowmodeReady,
+  isSlowmodeActiveFor,
+  reserveSlowmodeSlot,
+} from "./slowmode.ts";
 
 type MessageBody = z.infer<typeof validateMessageBodyPut>;
 
@@ -83,7 +100,11 @@ export interface CreateMessageInput extends Pick<
   channelId: string;
   files?: Express.Multer.File[];
   spoilers?: boolean[];
+  nsfwFlags?: boolean[];
   preparedAttachments?: APIAttachment[];
+  skipSlowmode?: boolean;
+  messageId?: string;
+  forumPostStarter?: boolean;
 }
 
 const MAX_POSTGRES_BIGINT = 9223372036854775807n;
@@ -103,7 +124,8 @@ export async function createMessage(input: CreateMessageInput) {
     channel.type === ChannelType.Voice ||
     channel.type === ChannelType.Text ||
     channel.type === ChannelType.DM ||
-    channel.type === ChannelType.GroupDM;
+    channel.type === ChannelType.GroupDM ||
+    isThreadChannelType(channel.type);
 
   if (!isMessageSendable)
     throw new HttpException(
@@ -157,12 +179,24 @@ export async function createMessage(input: CreateMessageInput) {
         );
   }
 
-  if (channel.spaceId)
-    await requireChannelPermissions({
+  if (channel.spaceId) {
+    const { permissions } = await requireChannelPermissions({
       channelId: channel.id,
       userId: user.id,
-      needed: ["ViewChannel", "SendMessages"],
+      needed: input.forumPostStarter
+        ? ["ViewChannel"]
+        : ["ViewChannel", "SendMessages"],
     });
+
+    if (isThreadChannelType(channel.type)) {
+      const threadMetadata = await getThreadMetadataRow(String(channel.id));
+      if (threadMetadata?.locked && !permissions.has("ManageThreads"))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "This thread is locked",
+        );
+    }
+  }
 
   if (channel.spaceId && attachmentCount > 0)
     await requireChannelPermissions({
@@ -211,6 +245,10 @@ export async function createMessage(input: CreateMessageInput) {
       return { message: hydrated, created: false };
     }
   }
+
+  const slowmodeApplies =
+    !input.skipSlowmode && (await isSlowmodeActiveFor(channel, user.id));
+  if (slowmodeApplies) await assertSlowmodeReady(channel.id, user.id);
 
   let canUseExternalEmojis = false;
   let canEmbed = false;
@@ -306,29 +344,34 @@ export async function createMessage(input: CreateMessageInput) {
     }
   }
 
-  const messageId = BigInt(Snowflake.generate());
+  const messageId = BigInt(input.messageId ?? Snowflake.generate());
+
+  const isNsfwTarget = await isNsfwChannelId(channel.id);
+  const requestsNsfwMedia =
+    (input.nsfwFlags ?? []).some(Boolean) ||
+    preparedAttachments.some((attachment) => attachment.nsfw);
+  if (requestsNsfwMedia && !isNsfwTarget)
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "NSFW media can only be posted in NSFW channels",
+    );
 
   const allUploaded: APIAttachment[] =
     preparedAttachments.length > 0
-      ? preparedAttachments
+      ? preparedAttachments.map((attachment) =>
+          isNsfwTarget ? { ...attachment, nsfw: true } : attachment,
+        )
       : await uploadMessageAttachments(
           messageId.toString(),
           uploadedFiles,
           rawSpoilers,
+          uploadedFiles.map(() => isNsfwTarget),
         );
 
-  // GIF uploads become gifv embeds so they work with the gif picker
-  const attachments = allUploaded.filter((a) => a.contentType !== "image/gif");
-  const gifEmbeds: APIMessageEmbed[] = allUploaded
-    .filter((a) => a.contentType === "image/gif")
-    .map((gif) => ({
-      type: "gifv",
-      url: gif.url,
-      media: gif.url,
-      image: gif.url,
-      title: gif.filename,
-      spoiler: gif.spoiler,
-    }));
+  const { attachments, gifEmbeds } = prepareUploadedMedia(
+    allUploaded,
+    !isNsfwTarget,
+  );
 
   const hydratedCodedLinks = await resolveMessageCodedLinks(
     sanitizedContent,
@@ -348,6 +391,15 @@ export async function createMessage(input: CreateMessageInput) {
     );
 
     if (sharedPost && !isUnpublishedPost(sharedPost)) {
+      if (sharedPost.nsfw) {
+        const space = channel.spaceId ? await getSpace(channel.spaceId) : null;
+        if (!channel.spaceId || !isNsfwChannel(channel, space))
+          throw new HttpException(
+            HttpStatusCode.Forbidden,
+            "NSFW posts can only be shared in NSFW channels",
+          );
+      }
+
       const [hydratedSharedPost] = await attachHashtagsToPosts([sharedPost]);
 
       postEmbeds.push({
@@ -357,7 +409,9 @@ export async function createMessage(input: CreateMessageInput) {
           authorId: hydratedSharedPost.authorId,
           author: hydratedSharedPost.author,
           content: hydratedSharedPost.content,
-          attachments: hydratedSharedPost.attachments,
+          attachments: hydratedSharedPost.attachments?.filter(
+            (attachment) => !attachment.nsfwStatus,
+          ),
           hashtags: hydratedSharedPost.hashtags,
           createdAt: hydratedSharedPost.createdAt,
         },
@@ -377,6 +431,18 @@ export async function createMessage(input: CreateMessageInput) {
         ),
       }),
     );
+
+  if (slowmodeApplies)
+    await reserveSlowmodeSlot(channel.id, user.id, channel.rateLimitPerUser);
+
+  await queueAttachmentScans({
+    targetType: "message_attachment",
+    targetId: messageId.toString(),
+    channelId: channel.id,
+    spaceId: channel.spaceId,
+    uploaderId: user.id,
+    attachments,
+  });
 
   const newMessage = await execNormalized<APIMessage>(
     db
@@ -480,7 +546,10 @@ export async function createMessage(input: CreateMessageInput) {
   };
 
   const addLinkPreviews = async (sent: typeof message, content: string) => {
-    const linkEmbeds = await buildEmbeds(content);
+    const linkEmbeds = await screenEmbeds(
+      await buildEmbeds(content),
+      isNsfwTarget,
+    );
     if (linkEmbeds.length === 0) return;
 
     const embedsWithPreviews = [...linkEmbeds, ...embeds];
@@ -525,6 +594,21 @@ export async function createMessage(input: CreateMessageInput) {
       label: "channel:lastMessageId",
       run: () => setChannelLastMessageId(channel.id, message.id),
     },
+    ...(isThreadChannelType(channel.type)
+      ? [
+          {
+            label: "thread:recordMessage",
+            run: async () => {
+              await recordThreadMessage(channel, user.id);
+              await addMentionedThreadMembers(
+                channel,
+                user.id,
+                userMentionMatches.map((mention) => String(mention.id)),
+              );
+            },
+          },
+        ]
+      : []),
     {
       label: "readState:mentions",
       run: async () => {
