@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { SERVER_ROOT } from "./serverRoot.ts";
 import path from "node:path";
 
 export interface GameCatalogEntry {
@@ -14,6 +15,25 @@ export interface GameCatalogFile {
   games: GameCatalogEntry[];
 }
 
+const GENERIC_RUNTIME_EXES = new Set([
+  "sh.exe",
+  "bash.exe",
+  "zsh.exe",
+  "fish.exe",
+  "dash.exe",
+  "cmd.exe",
+  "powershell.exe",
+  "pwsh.exe",
+  "conhost.exe",
+  "java.exe",
+  "javaw.exe",
+  "python.exe",
+  "pythonw.exe",
+  "python3.exe",
+  "node.exe",
+  "electron.exe",
+]);
+
 const EMPTY: GameCatalogFile = {
   updatedAt: 0,
   source: "empty",
@@ -23,10 +43,7 @@ const EMPTY: GameCatalogFile = {
 let cached: GameCatalogFile | null = null;
 let etag: string | null = null;
 
-const catalogPath = path.join(
-  import.meta.dirname,
-  "../../../data/game-catalog.json",
-);
+const catalogPath = path.join(SERVER_ROOT, "data", "game-catalog.json");
 
 function computeEtag(catalog: GameCatalogFile) {
   return `"${catalog.updatedAt}-${catalog.games.length}"`;
@@ -47,7 +64,7 @@ function parseCatalog(raw: unknown): GameCatalogFile | null {
     const exes = game.exes
       .filter((exe): exe is string => typeof exe === "string")
       .map((exe) => exe.trim().toLowerCase())
-      .filter(Boolean);
+      .filter((exe) => exe && !GENERIC_RUNTIME_EXES.has(exe));
     if (!exes.length) continue;
 
     games.push({
@@ -60,8 +77,7 @@ function parseCatalog(raw: unknown): GameCatalogFile | null {
 
   return {
     updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now(),
-    source:
-      typeof data.source === "string" ? data.source : "game-catalog.json",
+    source: typeof data.source === "string" ? data.source : "game-catalog.json",
     games,
   };
 }
@@ -93,7 +109,9 @@ export function getGameCatalogPublic(catalog: GameCatalogFile) {
   };
 }
 
-export async function findGameByName(name: string): Promise<GameCatalogEntry | null> {
+export async function findGameByName(
+  name: string,
+): Promise<GameCatalogEntry | null> {
   const catalog = await loadGameCatalog();
   const key = name.trim().toLowerCase();
   if (!key) return null;
