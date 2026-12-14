@@ -99,6 +99,8 @@ async function hydrateSpaceCodedLink(
           name: invite.space.name,
           icon: invite.space.icon,
           description: invite.space.description,
+          banner: invite.space.banner,
+          bannerColor: invite.space.bannerColor,
         }
       : null,
     channel: invite.channel,

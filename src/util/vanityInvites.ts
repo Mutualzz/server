@@ -28,7 +28,15 @@ export const inviteSpaceColumns = {
   icon: true,
   description: true,
   flags: true,
+  nsfw: true,
   vanityCode: true,
+  banner: true,
+  bannerColor: true,
+  inviteBackground: true,
+  traits: true,
+  gameIds: true,
+  links: true,
+  showLinks: true,
 } as const;
 
 export function isSpaceVanityCode(

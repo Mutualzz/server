@@ -1,0 +1,1 @@
+ALTER TABLE "spaces" ADD COLUMN "showLinks" boolean DEFAULT true NOT NULL;

@@ -1,4 +1,3 @@
-import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { deleteCache, invalidateCache } from "@mutualzz/cache";
 import {
   allowLongStatements,
@@ -7,19 +6,19 @@ import {
   staffActionsTable,
 } from "@mutualzz/database";
 import type { StaffActionType } from "@mutualzz/types";
-import {
-  bucketName,
-  emitEvent,
-  fireAndForget,
-  s3Client,
-  Snowflake,
-} from "@mutualzz/util";
+import { emitEvent, fireAndForget, Snowflake } from "@mutualzz/util";
 import { eq } from "drizzle-orm";
 import { handOverSpaceThemes } from "./themeSharing.ts";
 import { clearTypingEmojisLater } from "./typingEmojiCleanup.ts";
+import { deleteSpaceImage, type SpaceImageKind } from "./spaceImages.ts";
 
 export async function deleteSpaceAsStaff(
-  space: { id: bigint; icon: string | null },
+  space: {
+    id: bigint;
+    icon: string | null;
+    banner: string | null;
+    inviteBackground: string | null;
+  },
   actorId: string,
   reason: string,
 ) {
@@ -47,21 +46,17 @@ export async function deleteSpaceAsStaff(
     { label: "event:SpaceDelete (staff.deleteSpace)" },
   );
 
-  if (space.icon) {
-    const isGif = space.icon.startsWith("a_");
-    const storedExt = isGif ? "gif" : "png";
-
-    fireAndForget(
-      async () => {
-        await s3Client.send(
-          new DeleteObjectCommand({
-            Bucket: bucketName,
-            Key: `icons/spaces/${spaceId}/${space.icon}.${storedExt}`,
-          }),
-        );
-      },
-      { label: "s3:delete-space-icon (staff.deleteSpace)" },
-    );
+  const spaceImageKinds: SpaceImageKind[] = [
+    "icon",
+    "banner",
+    "inviteBackground",
+  ];
+  for (const kind of spaceImageKinds) {
+    const hash = space[kind];
+    if (!hash) continue;
+    fireAndForget(() => deleteSpaceImage(kind, spaceId, hash), {
+      label: `s3:delete-space-${kind} (staff.deleteSpace)`,
+    });
   }
 
   await db.insert(staffActionsTable).values({

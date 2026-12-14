@@ -1,8 +1,4 @@
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  PutObjectCommand,
-} from "@aws-sdk/client-s3";
+import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { deleteCache, invalidateCache, setCache } from "@mutualzz/cache";
 import {
   allowLongStatements,
@@ -35,6 +31,10 @@ import {
   Snowflake,
   clearTypingEmojisLater,
 } from "@mutualzz/util";
+import {
+  assertCanMarkNsfw,
+  assertNsfwUnlockAllowed,
+} from "@mutualzz/util/nsfw";
 import type {
   APIChannel,
   APIRole,
@@ -64,6 +64,16 @@ import {
   permissionFlags,
   roleFlags,
 } from "@mutualzz/bitfield";
+import {
+  deleteSpaceImage,
+  storeSpaceImage,
+  type SpaceImageKind,
+} from "@mutualzz/util/spaceImages.ts";
+import {
+  assertAllowedSpaceLinks,
+  assertKnownGames,
+  resolveSpaceTraits,
+} from "@mutualzz/util/spaceProfile.ts";
 
 export default class SpacesController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -403,19 +413,49 @@ export default class SpacesController {
         needed: ["ManageSpace"],
       });
 
-      const { name, description, crop, themeId, vanityCode, vanityChannelId } =
-        validateSpaceUpdate.parse({
-          ...req.body,
-          crop: zJsonString.optional().parse(req.body.crop || undefined),
-        });
+      const {
+        name,
+        description,
+        nsfw,
+        crop,
+        themeId,
+        vanityCode,
+        vanityChannelId,
+        bannerColor,
+        locale,
+        traits,
+        links,
+        showLinks,
+        gameIds,
+      } = validateSpaceUpdate.parse({
+        ...req.body,
+        crop: zJsonString.optional().parse(req.body.crop || undefined),
+      });
 
-      const iconFile = imageFileValidator.optional().parse(req.file);
-      const removeIcon = req.body.icon === "";
+      const uploadedFiles = (req.files ?? {}) as Partial<
+        Record<SpaceImageKind, Express.Multer.File[]>
+      >;
+      const imageKinds: SpaceImageKind[] = [
+        "icon",
+        "banner",
+        "inviteBackground",
+      ];
+      const imageChanges = imageKinds.map((kind) => ({
+        kind,
+        file: imageFileValidator.optional().parse(uploadedFiles[kind]?.[0]),
+        remove: req.body[kind] === "",
+        current: space[kind] ?? null,
+      }));
 
       const updates: Partial<typeof spacesTable.$inferInsert> = {};
 
       if (name !== undefined) updates.name = name;
       if (description !== undefined) updates.description = description;
+      if (nsfw !== undefined) {
+        if (nsfw && !space.nsfw) await assertCanMarkNsfw(user.id);
+        assertNsfwUnlockAllowed("space", nsfw, space);
+        updates.nsfw = nsfw;
+      }
 
       if (
         vanityCode !== undefined &&
@@ -492,62 +532,41 @@ export default class SpacesController {
         }
       }
 
-      if (removeIcon) {
-        if (space.icon) {
-          const isGif = space.icon.startsWith("a_");
-          const storedExt = isGif ? "gif" : "png";
-          try {
-            await s3Client.send(
-              new DeleteObjectCommand({
-                Bucket: bucketName,
-                Key: `icons/spaces/${space.id}/${space.icon}.${storedExt}`,
-              }),
-            );
-          } catch {
-            // ignore
-          }
+      if (bannerColor !== undefined) updates.bannerColor = bannerColor;
+      if (locale !== undefined) updates.locale = locale;
+
+      if (links !== undefined) {
+        assertAllowedSpaceLinks(links);
+        updates.links = links;
+      }
+
+      if (showLinks !== undefined) updates.showLinks = showLinks;
+
+      if (traits !== undefined)
+        updates.traits = await resolveSpaceTraits(user.id, space.id, traits);
+
+      if (gameIds !== undefined) {
+        await assertKnownGames(gameIds);
+        updates.gameIds = gameIds;
+      }
+
+      const staleImages: { kind: SpaceImageKind; hash: string }[] = [];
+
+      for (const { kind, file, remove, current } of imageChanges) {
+        if (remove) {
+          if (current) staleImages.push({ kind, hash: current });
+          updates[kind] = null;
+        } else if (file) {
+          const hash = await storeSpaceImage(
+            kind,
+            space.id,
+            file,
+            kind === "icon" ? (crop ?? null) : null,
+          );
+          if (current && current !== hash)
+            staleImages.push({ kind, hash: current });
+          updates[kind] = hash;
         }
-        updates.icon = null;
-      } else if (iconFile) {
-        const isGif = iconFile.mimetype === "image/gif";
-
-        let iconSharp: Sharp;
-        if (isGif) iconSharp = sharp(iconFile.buffer, { animated: true });
-        else iconSharp = sharp(iconFile.buffer).toFormat("png");
-
-        if (crop) {
-          const { x, y, width, height } = crop;
-          iconSharp = iconSharp.extract({ left: x, top: y, width, height });
-        }
-
-        const iconBuffer = await iconSharp.toBuffer();
-        const iconHash = generateHash(iconBuffer, isGif);
-        const storedExt = isGif ? "gif" : "png";
-
-        await s3Client.send(
-          new PutObjectCommand({
-            Bucket: bucketName,
-            Body: iconBuffer,
-            Key: `icons/spaces/${space.id}/${iconHash}.${storedExt}`,
-            ContentType: isGif ? "image/gif" : "image/png",
-          }),
-        );
-
-        if (space.icon && space.icon !== iconHash) {
-          const oldExt = space.icon.startsWith("a_") ? "gif" : "png";
-          try {
-            await s3Client.send(
-              new DeleteObjectCommand({
-                Bucket: bucketName,
-                Key: `icons/spaces/${space.id}/${space.icon}.${oldExt}`,
-              }),
-            );
-          } catch {
-            // ignore
-          }
-        }
-
-        updates.icon = iconHash;
       }
 
       if (Object.keys(updates).length === 0) {
@@ -561,7 +580,7 @@ export default class SpacesController {
           .set(updates)
           .where(eq(spacesTable.id, BigInt(space.id)))
           .returning()
-          .then((res) => (res.length ? res[0] : null)),
+          .then((rows) => rows[0] ?? null),
       );
 
       if (!updatedSpace)
@@ -569,6 +588,9 @@ export default class SpacesController {
           HttpStatusCode.InternalServerError,
           "Failed to update space",
         );
+
+      for (const { kind, hash } of staleImages)
+        void deleteSpaceImage(kind, space.id, hash);
 
       const spaceWithTheme = await attachSpaceTheme(updatedSpace);
 
@@ -608,21 +630,17 @@ export default class SpacesController {
 
       await handOverSpaceThemes([BigInt(space.id)]);
 
-      if (space.icon) {
-        const isGif = space.icon.startsWith("a_");
-        const storedExt = isGif ? "gif" : "png";
-
-        try {
-          await s3Client.send(
-            new DeleteObjectCommand({
-              Bucket: bucketName,
-              Key: `icons/spaces/${space.id}/${space.icon}.${storedExt}`,
-            }),
-          );
-        } catch {
-          // Ignore
-        }
-      }
+      const spaceImageKinds: SpaceImageKind[] = [
+        "icon",
+        "banner",
+        "inviteBackground",
+      ];
+      await Promise.all(
+        spaceImageKinds.map((kind) => {
+          const hash = space[kind];
+          return hash ? deleteSpaceImage(kind, space.id, hash) : null;
+        }),
+      );
 
       const { settings, deletedSpace } = await db.transaction(async (tx) => {
         await allowLongStatements(tx);
