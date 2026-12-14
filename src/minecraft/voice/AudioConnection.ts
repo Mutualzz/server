@@ -2,6 +2,7 @@ import { Logger } from "@mutualzz/logger";
 import type { IncomingMessage } from "http";
 import type { RawData, WebSocket } from "ws";
 import { INSTANCE_ID } from "../../util/InstanceId.ts";
+import { getAuthToken } from "../../util/authToken.ts";
 import {
   getMinecraftVoicePeerLocation,
   resolveMinecraftAudioToken,
@@ -57,11 +58,8 @@ const extractToken = (socket: WebSocket, request: IncomingMessage) => {
   const queryToken = url.searchParams.get("token");
   if (queryToken) return queryToken;
 
-  const auth = request.headers.authorization;
-  if (typeof auth === "string") {
-    const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
-    if (match?.[1]) return match[1].trim();
-  }
+  const headerToken = getAuthToken(request.headers.authorization);
+  if (headerToken) return headerToken;
 
   const protocol = request.headers["sec-websocket-protocol"];
   if (typeof protocol === "string") {

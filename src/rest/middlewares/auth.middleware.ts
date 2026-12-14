@@ -1,7 +1,7 @@
 import { verifySessionToken } from "@mutualzz/rest/util";
 import { BitField, userFlags } from "@mutualzz/bitfield";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
-import { getUser } from "@mutualzz/util";
+import { getAuthToken, getUser } from "@mutualzz/util";
 import type { NextFunction, Request, Response } from "express";
 
 const { JWT_SECRET } = process.env;
@@ -15,7 +15,7 @@ const authMiddleware = async (
     try {
         if (!req.headers.authorization) return next();
 
-        const token = req.headers.authorization.split(" ")[1] ?? null;
+        const token = getAuthToken(req.headers.authorization);
         if (!token)
             throw new HttpException(
                 HttpStatusCode.Unauthorized,
