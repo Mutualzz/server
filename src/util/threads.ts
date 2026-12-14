@@ -17,7 +17,7 @@ import {
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { execNormalized, execNormalizedMany } from "./dbHelpers";
 import { fireAndForgetAll } from "./fireAndForget";
-import { getChannel, getChannels } from "./Helpers";
+import { getChannel, getChannels, publicUserColumns } from "./Helpers";
 import { emitEvent } from "./RabbitMQ";
 
 const ARCHIVE_SWEEP_BATCH = 200;
@@ -261,6 +261,7 @@ export const listThreadMembers = async (channelId: string) =>
     db.query.channelThreadMembersTable.findMany({
       where: eq(channelThreadMembersTable.channelId, BigInt(channelId)),
       orderBy: (table, { asc }) => [asc(table.joinedAt)],
+      with: { user: { columns: publicUserColumns } },
     }),
   )) ?? [];
 
