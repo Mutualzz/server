@@ -1,8 +1,15 @@
 import { permissionFlags } from "@mutualzz/bitfield";
 import { ChannelType } from "@mutualzz/types";
 import {
+  FORUM_TAG_NAME_MAX_LENGTH,
+  sanitizeMarkdownDisplayText,
+} from "@mutualzz/validators";
+import {
+  ChannelFlags as DiscordChannelFlags,
   ChannelType as DiscordChannelType,
   DiscordAPIError,
+  ForumLayoutType as DiscordForumLayout,
+  SortOrderType as DiscordSortOrder,
   OverwriteType,
   PermissionFlagsBits,
   REST,
@@ -54,6 +61,24 @@ export interface DiscordGuildChannel {
   topic?: string | null;
   nsfw?: boolean;
   permission_overwrites?: DiscordPermissionOverwrite[];
+  rate_limit_per_user?: number;
+  flags?: number;
+  available_tags?: DiscordForumTag[];
+  default_reaction_emoji?: DiscordForumEmoji | null;
+  default_sort_order?: number | null;
+  default_forum_layout?: number;
+  default_thread_rate_limit_per_user?: number;
+}
+
+export interface DiscordForumEmoji {
+  emoji_id: string | null;
+  emoji_name: string | null;
+}
+
+export interface DiscordForumTag extends DiscordForumEmoji {
+  id: string;
+  name: string;
+  moderated: boolean;
 }
 
 export interface DiscordPermissionOverwrite {
@@ -282,11 +307,88 @@ export function discordGuildIconUrl(guild: DiscordGuild, size = 128) {
 }
 
 export function mapDiscordChannelType(type: number): ChannelType | null {
-  if (type === DiscordChannelType.GuildText) return ChannelType.Text;
-  if (type === DiscordChannelType.GuildVoice) return ChannelType.Voice;
+  if (
+    type === DiscordChannelType.GuildText ||
+    type === DiscordChannelType.GuildAnnouncement
+  )
+    return ChannelType.Text;
+  if (
+    type === DiscordChannelType.GuildVoice ||
+    type === DiscordChannelType.GuildStageVoice
+  )
+    return ChannelType.Voice;
   if (type === DiscordChannelType.GuildCategory) return ChannelType.Category;
+  if (
+    type === DiscordChannelType.GuildForum ||
+    type === DiscordChannelType.GuildMedia
+  )
+    return ChannelType.Forum;
   return null;
 }
+
+const MAX_IMPORTED_FORUM_TAGS = 20;
+const MAX_FORUM_EMOJI_NAME_LENGTH = 64;
+
+export const importedForumEmoji = (
+  emoji: DiscordForumEmoji | null | undefined,
+  emojiIdMap: Map<string, bigint>,
+) => {
+  if (!emoji) return { emojiId: null, emojiName: null };
+  if (emoji.emoji_id)
+    return {
+      emojiId: emojiIdMap.get(emoji.emoji_id) ?? null,
+      emojiName: null,
+    };
+  const emojiName = emoji.emoji_name?.trim();
+  return {
+    emojiId: null,
+    emojiName:
+      emojiName && emojiName.length <= MAX_FORUM_EMOJI_NAME_LENGTH
+        ? emojiName
+        : null,
+  };
+};
+
+export const importedForumTags = (
+  channel: DiscordGuildChannel,
+  emojiIdMap: Map<string, bigint>,
+) => {
+  const takenNames = new Set<string>();
+  const tags: {
+    name: string;
+    emojiId: bigint | null;
+    emojiName: string | null;
+    moderated: boolean;
+  }[] = [];
+  for (const tag of channel.available_tags ?? []) {
+    if (tags.length >= MAX_IMPORTED_FORUM_TAGS) break;
+    const name = sanitizeMarkdownDisplayText(tag.name.trim())
+      .trim()
+      .slice(0, FORUM_TAG_NAME_MAX_LENGTH)
+      .trim();
+    if (!name || takenNames.has(name.toLowerCase())) continue;
+    takenNames.add(name.toLowerCase());
+    tags.push({
+      name,
+      ...importedForumEmoji(tag, emojiIdMap),
+      moderated: tag.moderated,
+    });
+  }
+  return tags;
+};
+
+export const isDiscordMediaChannel = (channel: DiscordGuildChannel) =>
+  channel.type === DiscordChannelType.GuildMedia;
+
+export const discordForumRequiresTag = (channel: DiscordGuildChannel) =>
+  ((channel.flags ?? 0) & DiscordChannelFlags.RequireTag) !== 0;
+
+export const discordForumUsesGallery = (channel: DiscordGuildChannel) =>
+  isDiscordMediaChannel(channel) ||
+  channel.default_forum_layout === DiscordForumLayout.GalleryView;
+
+export const discordForumSortsByCreation = (channel: DiscordGuildChannel) =>
+  channel.default_sort_order === DiscordSortOrder.CreationDate;
 
 function discordChannelSortGroup(type: number) {
   if (type === DiscordChannelType.GuildCategory) return 2;
@@ -330,6 +432,19 @@ const DISCORD_TO_MUTUALZZ_PERMISSIONS: [bigint, bigint][] = [
   [PermissionFlagsBits.BanMembers, permissionFlags.BanMembers],
   [PermissionFlagsBits.CreateInstantInvite, permissionFlags.CreateInvites],
   [PermissionFlagsBits.PinMessages, permissionFlags.PinMessages],
+  [PermissionFlagsBits.ManageThreads, permissionFlags.ManageThreads],
+  [
+    PermissionFlagsBits.CreatePublicThreads,
+    permissionFlags.CreatePublicThreads,
+  ],
+  [
+    PermissionFlagsBits.CreatePrivateThreads,
+    permissionFlags.CreatePrivateThreads,
+  ],
+  [
+    PermissionFlagsBits.SendMessagesInThreads,
+    permissionFlags.SendMessagesInThreads,
+  ],
 ];
 
 export function mapDiscordPermissions(raw: string) {

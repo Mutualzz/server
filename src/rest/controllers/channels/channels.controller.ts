@@ -6,7 +6,14 @@ import {
   db,
 } from "@mutualzz/database";
 import type { APIChannel } from "@mutualzz/types";
-import { ChannelType, HttpException, HttpStatusCode } from "@mutualzz/types";
+import {
+  ChannelType,
+  HttpException,
+  HttpStatusCode,
+  isThreadChannelType,
+  THREAD_CHANNEL_TYPES,
+} from "@mutualzz/types";
+import { deleteThread, loadThread } from "@mutualzz/util/threads";
 import {
   bucketName,
   canTypeInChannel,
@@ -25,6 +32,10 @@ import {
   Snowflake,
 } from "@mutualzz/util";
 import {
+  assertCanMarkNsfw,
+  assertNsfwUnlockAllowed,
+} from "@mutualzz/util/nsfw";
+import {
   imageFileValidator,
   validateChannelBodyCreate,
   validateChannelBodyUpdate,
@@ -35,7 +46,7 @@ import {
   validateChannelQueryDelete,
   zMultipartCrop,
 } from "@mutualzz/validators";
-import { and, eq, isNull, max, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, max, notInArray, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import sharp, { type Sharp } from "sharp";
 import {
@@ -51,7 +62,11 @@ import { VoiceRemote } from "@mutualzz/gateway";
 async function assertParentInSpace(parentId: string, spaceId: string) {
   const parent = await getChannel(parentId);
 
-  if (!parent || String(parent.spaceId) !== String(spaceId))
+  if (
+    !parent ||
+    String(parent.spaceId) !== String(spaceId) ||
+    isThreadChannelType(parent.type)
+  )
     throw new HttpException(
       HttpStatusCode.BadRequest,
       "Invalid parent channel",
@@ -83,6 +98,13 @@ export default class ChannelsController {
           "You do not have permission to view this channel",
         );
 
+      if (isThreadChannelType(channel.type)) {
+        res
+          .status(HttpStatusCode.Success)
+          .json(await loadThread(String(channel.id), user.id));
+        return;
+      }
+
       res.status(HttpStatusCode.Success).json(channel);
     } catch (err) {
       next(err);
@@ -102,6 +124,7 @@ export default class ChannelsController {
         case ChannelType.Text:
         case ChannelType.Voice:
         case ChannelType.Category:
+        case ChannelType.Forum:
           break;
         default:
           throw new HttpException(
@@ -300,6 +323,12 @@ export default class ChannelsController {
           "You cannot update DM channels",
         );
 
+      if (isThreadChannelType(channel.type))
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Threads are updated through the thread endpoint",
+        );
+
       if (channel.type === ChannelType.GroupDM) {
         const recipient = await db.query.channelRecipientsTable.findFirst({
           where: and(
@@ -434,8 +463,11 @@ export default class ChannelsController {
           needed: ["ManageChannels"],
         });
 
-      const { name, topic, nsfw, parentId, position } =
+      const { name, topic, nsfw, rateLimitPerUser, parentId, position } =
         validateChannelBodyUpdate.parse(req.body);
+
+      if (nsfw && !channel.nsfw) await assertCanMarkNsfw(user.id);
+      assertNsfwUnlockAllowed("channel", nsfw, channel);
 
       if (parentId && channel.spaceId)
         await assertParentInSpace(parentId, channel.spaceId);
@@ -456,6 +488,7 @@ export default class ChannelsController {
             name: name ?? channel.name,
             topic: topic ?? channel.topic,
             nsfw: nsfw ?? channel.nsfw,
+            rateLimitPerUser: rateLimitPerUser ?? channel.rateLimitPerUser,
             parentId: newParentId,
             position: position ?? channel.position,
           })
@@ -548,11 +581,24 @@ export default class ChannelsController {
               `Channel ${chBody.id} does not belong to space ${spaceId}`,
             );
 
+          if (isThreadChannelType(channel.type))
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              `Channel ${chBody.id} is a thread`,
+            );
+
           if (chBody.parentId)
             await assertParentInSpace(chBody.parentId, spaceId);
 
           resolved.push({ chBody, channel });
         }
+
+        if (
+          resolved.some(({ chBody, channel }) => chBody.nsfw && !channel.nsfw)
+        )
+          await assertCanMarkNsfw(user.id);
+        for (const { chBody, channel } of resolved)
+          assertNsfwUnlockAllowed("channel", chBody.nsfw, channel);
 
         for (let i = 0; i < resolved.length; i++) {
           const entry = resolved[i];
@@ -601,7 +647,12 @@ export default class ChannelsController {
             position: channelsTable.position,
           })
           .from(channelsTable)
-          .where(eq(channelsTable.spaceId, BigInt(spaceId)))
+          .where(
+            and(
+              eq(channelsTable.spaceId, BigInt(spaceId)),
+              notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
+            ),
+          )
           .orderBy(channelsTable.position, channelsTable.id);
 
         for (const displaced of findDisplacedChannels(
@@ -630,6 +681,8 @@ export default class ChannelsController {
                 name: chBody.name ?? channel.name,
                 topic: chBody.topic ?? channel.topic,
                 nsfw: chBody.nsfw ?? channel.nsfw,
+                rateLimitPerUser:
+                  chBody.rateLimitPerUser ?? channel.rateLimitPerUser,
                 parentId: nextParentId,
                 position: chBody.position ?? channel.position,
               })
@@ -700,11 +753,17 @@ export default class ChannelsController {
       if (!channel)
         throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
 
-      if (channel.spaceId) {
+      if (channel.spaceId && !isThreadChannelType(channel.type)) {
         await requireChannelPermissions({
           channelId: channel.id,
           userId: user.id,
           needed: ["ManageChannels"],
+        });
+      } else if (channel.spaceId) {
+        await requireChannelPermissions({
+          channelId: channel.id,
+          userId: user.id,
+          needed: ["ManageThreads"],
         });
       } else if (
         !channel.ownerId ||
@@ -716,8 +775,35 @@ export default class ChannelsController {
         );
       }
 
+      if (isThreadChannelType(channel.type)) {
+        await deleteThread(channel);
+        res.status(HttpStatusCode.Success).json({
+          id: channel.id,
+          spaceId: channel.spaceId,
+        });
+        return;
+      }
+
       const deletedChannels = await db.transaction(async (tx) => {
         await allowLongStatements(tx);
+
+        const removedParentIds = [BigInt(channel.id)];
+        if (parentOnly === false && channel.type === ChannelType.Category) {
+          const children = await tx
+            .select({ id: channelsTable.id })
+            .from(channelsTable)
+            .where(eq(channelsTable.parentId, BigInt(channel.id)));
+          removedParentIds.push(...children.map((child) => child.id));
+        }
+
+        await tx
+          .delete(channelsTable)
+          .where(
+            and(
+              inArray(channelsTable.parentId, removedParentIds),
+              inArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
+            ),
+          );
 
         const deletedChildren =
           parentOnly === false && channel.type === ChannelType.Category

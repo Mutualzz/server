@@ -1,7 +1,14 @@
-import { memberFlags, permissionFlags, roleFlags } from "@mutualzz/bitfield";
+import {
+  channelFlags,
+  memberFlags,
+  permissionFlags,
+  roleFlags,
+} from "@mutualzz/bitfield";
 import { deleteCache, invalidateCache, setCache } from "@mutualzz/cache";
 import { Logger } from "@mutualzz/logger";
 import {
+  channelForumSettingsTable,
+  channelForumTagsTable,
   channelRoleOverwritesTable,
   channelsTable,
   type DatabaseTransaction,
@@ -33,8 +40,17 @@ import {
   HttpStatusCode,
   InviteType,
 } from "@mutualzz/types";
-import { CHANNEL_TOPIC_MAX_LENGTH } from "@mutualzz/validators";
+import {
+  CHANNEL_SLOWMODE_MAX_SECONDS,
+  CHANNEL_TOPIC_MAX_LENGTH,
+} from "@mutualzz/validators";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
+import {
+  ContentPolicyRejection,
+  scanBufferForChildSafety,
+} from "./childSafety.ts";
+import { detectMediaType } from "./contentSafety.ts";
+import { checkImageBuffer } from "./nsfwScan/uploadCheck.ts";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   bucketName,
@@ -53,10 +69,15 @@ import {
   type DiscordGuild,
   type DiscordGuildChannel,
   discordEmojiUrl,
+  discordForumRequiresTag,
+  discordForumSortsByCreation,
+  discordForumUsesGallery,
   discordGuildIconUrl,
   DiscordStickerFormat,
   discordStickerUrl,
   fetchDiscordGuild,
+  importedForumEmoji,
+  importedForumTags,
   fetchDiscordGuildChannels,
   fetchDiscordGuildEmojis,
   fetchDiscordGuildRoles,
@@ -79,6 +100,13 @@ const DISCORD_CATEGORY_TYPE = 4;
 const IMPORTED_ICON_SIZE = 512;
 const MAX_DESCRIPTION_LENGTH = 1000;
 const IMPORT_GRANT_TTL_SECONDS = 30 * 60;
+const FORUM_LAYOUT_LIST = 0;
+const FORUM_LAYOUT_GALLERY = 1;
+const FORUM_SORT_LATEST_ACTIVITY = 0;
+const FORUM_SORT_CREATION_DATE = 1;
+
+const clampSlowmode = (seconds: number | undefined) =>
+  Math.min(Math.max(Math.trunc(seconds ?? 0), 0), CHANNEL_SLOWMODE_MAX_SECONDS);
 
 export type DiscordImportProgressCallback = (
   stage: DiscordImportStage,
@@ -100,9 +128,40 @@ interface RunDiscordImportOptions {
   targetSpaceId?: string;
   selection?: DiscordImportSelection;
   onProgress?: DiscordImportProgressCallback;
+  ipAddress?: string;
 }
 
+interface ImportScanContext {
+  userId: string;
+  ipAddress: string;
+  route: string;
+  spaceId: string | null;
+}
+
+const scanImportedImage = (
+  buffer: Buffer,
+  filename: string,
+  scanContext: ImportScanContext,
+) =>
+  scanBufferForChildSafety(buffer, detectMediaType(buffer) ?? "image/png", {
+    ...scanContext,
+    filename,
+  });
+
+const importedImageAllowed = async (
+  buffer: Buffer,
+  scanContext: ImportScanContext,
+) =>
+  (await checkImageBuffer({
+    buffer,
+    contentType: detectMediaType(buffer) ?? "image/png",
+    uploaderId: scanContext.userId,
+    targetType: "discord_import",
+    spaceId: scanContext.spaceId,
+  })) === "clean";
+
 interface ExpressionDownload {
+  discordId: string;
   url: string;
   name: string;
   type: ExpressionType;
@@ -218,7 +277,11 @@ async function uploadImage(buffer: Buffer, key: string, isAnimated: boolean) {
   );
 }
 
-async function uploadGuildIcon(guild: DiscordGuild, spaceId: bigint) {
+async function uploadGuildIcon(
+  guild: DiscordGuild,
+  spaceId: bigint,
+  scanContext: ImportScanContext,
+) {
   const iconUrl = discordGuildIconUrl(guild, IMPORTED_ICON_SIZE);
   if (!iconUrl) return null;
 
@@ -227,6 +290,8 @@ async function uploadGuildIcon(guild: DiscordGuild, spaceId: bigint) {
     if (!response.ok) return null;
 
     const buffer = Buffer.from(await response.arrayBuffer());
+    await scanImportedImage(buffer, `guild-icon-${guild.id}`, scanContext);
+    if (!(await importedImageAllowed(buffer, scanContext))) return null;
     const isAnimated = guild.icon?.startsWith("a_") ?? false;
     const iconHash = generateHash(buffer, isAnimated);
     await uploadImage(
@@ -235,17 +300,23 @@ async function uploadGuildIcon(guild: DiscordGuild, spaceId: bigint) {
       isAnimated,
     );
     return iconHash;
-  } catch {
+  } catch (error) {
+    if (error instanceof ContentPolicyRejection) throw error;
     return null;
   }
 }
 
-async function uploadExpression(download: ExpressionDownload) {
+async function uploadExpression(
+  download: ExpressionDownload,
+  scanContext: ImportScanContext,
+) {
   try {
     const response = await fetch(download.url);
     if (!response.ok) return null;
 
     const buffer = Buffer.from(await response.arrayBuffer());
+    await scanImportedImage(buffer, `expression-${download.name}`, scanContext);
+    if (!(await importedImageAllowed(buffer, scanContext))) return null;
     const expressionId = BigInt(Snowflake.generate());
     const assetHash = generateHash(buffer, download.isAnimated);
     await uploadImage(
@@ -255,12 +326,14 @@ async function uploadExpression(download: ExpressionDownload) {
     );
 
     return {
+      discordId: download.discordId,
       expressionId,
       assetHash,
       name: download.name,
       type: download.type,
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof ContentPolicyRejection) throw error;
     return null;
   }
 }
@@ -392,7 +465,15 @@ async function performDiscordImport({
   targetSpaceId,
   selection = {},
   onProgress = () => undefined,
+  ipAddress = "unknown",
 }: RunDiscordImportOptions) {
+  const scanContext: ImportScanContext = {
+    userId,
+    ipAddress,
+    route: `discord-import:${guildId}`,
+    spaceId: targetSpaceId ?? null,
+  };
+
   if (!targetSpaceId && !spaceName)
     throw new HttpException(
       HttpStatusCode.BadRequest,
@@ -454,12 +535,14 @@ async function performDiscordImport({
   );
   const expressionDownloads: ExpressionDownload[] = [
     ...selectedEmojis.map((emoji) => ({
+      discordId: emoji.id,
       url: discordEmojiUrl(emoji),
       name: emoji.name.slice(0, MAX_EXPRESSION_NAME_LENGTH),
       type: ExpressionType.Emoji,
       isAnimated: !!emoji.animated,
     })),
     ...selectedStickers.map((sticker) => ({
+      discordId: sticker.id,
       url: discordStickerUrl(sticker),
       name: sticker.name.slice(0, MAX_EXPRESSION_NAME_LENGTH),
       type: ExpressionType.Sticker,
@@ -476,10 +559,10 @@ async function performDiscordImport({
   onProgress("emojis", 0, expressionDownloads.length);
 
   const [iconHash, uploadedExpressions] = await Promise.all([
-    targetSpace ? null : uploadGuildIcon(guild, spaceId),
+    targetSpace ? null : uploadGuildIcon(guild, spaceId, scanContext),
     Promise.all(
       expressionDownloads.map(async (download) => {
-        const uploaded = await uploadExpression(download);
+        const uploaded = await uploadExpression(download, scanContext);
         processedExpressionCount++;
         onProgress(
           "emojis",
@@ -490,6 +573,12 @@ async function performDiscordImport({
       }),
     ).then((results) => results.filter((uploaded) => uploaded !== null)),
   ]);
+
+  const importedEmojiIds = new Map(
+    uploadedExpressions
+      .filter((uploaded) => uploaded.type === ExpressionType.Emoji)
+      .map((uploaded) => [uploaded.discordId, uploaded.expressionId]),
+  );
 
   const result = await db.transaction(async (tx) => {
     onProgress("space", 0, 1);
@@ -668,17 +757,54 @@ async function performDiscordImport({
       }));
     };
 
+    const insertForumSetup = async (
+      channel: DiscordGuildChannel,
+      createdChannelId: bigint,
+    ) => {
+      const defaultReaction = importedForumEmoji(
+        channel.default_reaction_emoji,
+        importedEmojiIds,
+      );
+      await tx.insert(channelForumSettingsTable).values({
+        channelId: createdChannelId,
+        defaultReactionEmojiId: defaultReaction.emojiId,
+        defaultReactionEmojiName: defaultReaction.emojiName,
+        defaultSortOrder: discordForumSortsByCreation(channel)
+          ? FORUM_SORT_CREATION_DATE
+          : FORUM_SORT_LATEST_ACTIVITY,
+        defaultLayout: discordForumUsesGallery(channel)
+          ? FORUM_LAYOUT_GALLERY
+          : FORUM_LAYOUT_LIST,
+        defaultThreadRateLimitPerUser: clampSlowmode(
+          channel.default_thread_rate_limit_per_user,
+        ),
+      });
+
+      const tags = importedForumTags(channel, importedEmojiIds);
+      if (tags.length)
+        await tx.insert(channelForumTagsTable).values(
+          tags.map((tag, position) => ({
+            id: BigInt(Snowflake.generate()),
+            channelId: createdChannelId,
+            ...tag,
+            position,
+          })),
+        );
+    };
+
     const insertImportedChannel = async (
       channel: DiscordGuildChannel,
       position: number,
       parentId: bigint | null,
     ) => {
+      const channelType = mapDiscordChannelType(channel.type) as ChannelType;
+      const isForum = channelType === ChannelType.Forum;
       const createdChannel = await execNormalized<APIChannel | null>(
         tx
           .insert(channelsTable)
           .values({
             id: BigInt(Snowflake.generate()),
-            type: mapDiscordChannelType(channel.type) as ChannelType,
+            type: channelType,
             spaceId,
             name: channel.name.slice(0, 100),
             topic:
@@ -686,6 +812,14 @@ async function performDiscordImport({
             nsfw: channel.nsfw ?? false,
             position,
             parentId,
+            rateLimitPerUser:
+              channelType === ChannelType.Category
+                ? 0
+                : clampSlowmode(channel.rate_limit_per_user),
+            flags:
+              isForum && discordForumRequiresTag(channel)
+                ? channelFlags.RequireTag
+                : 0n,
           })
           .returning()
           .then(firstRow),
@@ -697,6 +831,8 @@ async function performDiscordImport({
           "Failed to create channel",
         );
       }
+
+      if (isForum) await insertForumSetup(channel, BigInt(createdChannel.id));
 
       const overwrites = await insertChannelOverwrites(
         channel,

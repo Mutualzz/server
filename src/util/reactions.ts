@@ -1,3 +1,4 @@
+import { getThreadSummariesForMessages } from "./threads";
 import { toPublicCodedLinks } from "./publicCodedLinks.ts";
 import { messageReactionsTable } from "@mutualzz/database";
 import { db } from "@mutualzz/database";
@@ -14,10 +15,15 @@ import {
 } from "@mutualzz/types";
 import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import emojiRegex from "emojibase-regex";
-import { getExpression, publicUserColumns, resolveExpressions } from "./Helpers";
+import {
+  getExpression,
+  publicUserColumns,
+  resolveExpressions,
+} from "./Helpers";
 import { attachAuthorMembers } from "./messages/authorMembers";
 import type { z } from "zod";
 import type { validateReactionEmojiBody } from "@mutualzz/validators";
+import { stripNsfwMessagesFor } from "./nsfw.ts";
 
 const isValidUnicodeEmoji = (value: string) => {
   const match = value.match(emojiRegex);
@@ -267,13 +273,37 @@ export async function hydrateMessagesForResponse<T extends APIMessage>(
             message.content ?? "",
             message.expressionIds,
           ),
-          expressionIds: (message.expressionIds ?? []).map((id) => id.toString()),
+          expressionIds: (message.expressionIds ?? []).map((id) =>
+            id.toString(),
+          ),
         })),
       )
     : sameChannelMessages;
 
   const withMembers = await attachAuthorMembers(withExpressions);
-  return attachReactionsToMessages(withMembers, viewerUserId);
+  const visibleMedia = await stripNsfwMessagesFor(withMembers, viewerUserId);
+  const withReactions = await attachReactionsToMessages(
+    visibleMedia,
+    viewerUserId,
+  );
+  return attachThreadSummaries(withReactions);
+}
+
+async function attachThreadSummaries<T extends APIMessage>(
+  messages: T[],
+): Promise<T[]> {
+  const spaceMessageIds = messages
+    .filter((message) => message.spaceId)
+    .map((message) => String(message.id));
+  if (spaceMessageIds.length === 0) return messages;
+
+  const summaries = await getThreadSummariesForMessages(spaceMessageIds);
+  if (summaries.size === 0) return messages;
+
+  return messages.map((message) => {
+    const thread = summaries.get(String(message.id));
+    return thread ? { ...message, thread } : message;
+  });
 }
 
 export const buildReactionEmojiPayload = async (

@@ -1,4 +1,10 @@
-import { HttpException, HttpStatusCode, type Snowflake } from "@mutualzz/types";
+import {
+  ChannelType,
+  HttpException,
+  HttpStatusCode,
+  isThreadChannelType,
+  type Snowflake,
+} from "@mutualzz/types";
 import {
   ALL_BITS,
   BitField,
@@ -19,6 +25,18 @@ import {
 } from "../Helpers";
 import { resolveSpacePermissions } from "./space";
 import { assertSpaceNotInLockdown } from "../spaceLockdown";
+import { canSeeNsfw, isNsfwChannel } from "../nsfw";
+import { isThreadMember } from "../threads";
+
+const PRIVATE_THREAD_HIDDEN_BITS =
+  permissionFlags.ViewChannel |
+  permissionFlags.SendMessages |
+  permissionFlags.ReadMessageHistory;
+
+export const threadPermissionBits = (parentBits: bigint) =>
+  hasAll(parentBits, permissionFlags.SendMessagesInThreads)
+    ? parentBits | permissionFlags.SendMessages
+    : parentBits & ~permissionFlags.SendMessages;
 
 interface RequireChannelPermissionsOptions {
   channelId: Snowflake;
@@ -27,12 +45,18 @@ interface RequireChannelPermissionsOptions {
   mode?: RequireMode;
 }
 
+interface ChannelPermissionResult {
+  space: NonNullable<Awaited<ReturnType<typeof getSpace>>>;
+  channel: NonNullable<Awaited<ReturnType<typeof getChannel>>>;
+  permissions: BitField<typeof permissionFlags>;
+}
+
 export const requireChannelPermissions = async ({
   channelId,
   userId,
   needed,
   mode = "All",
-}: RequireChannelPermissionsOptions) => {
+}: RequireChannelPermissionsOptions): Promise<ChannelPermissionResult> => {
   const channel = await getChannel(channelId.toString());
   if (!channel)
     throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
@@ -42,11 +66,57 @@ export const requireChannelPermissions = async ({
       "Channel is not in a space",
     );
 
+  if (isThreadChannelType(channel.type)) {
+    if (!channel.parentId)
+      throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
+
+    const parentResult = await requireChannelPermissions({
+      channelId: channel.parentId,
+      userId,
+      needed: needed.includes("ViewChannel") ? ["ViewChannel"] : [],
+    });
+
+    let threadBits = threadPermissionBits(parentResult.permissions.bits);
+    if (
+      channel.type === ChannelType.PrivateThread &&
+      !hasAll(threadBits, permissionFlags.ManageThreads) &&
+      !(await isThreadMember(String(channel.id), String(userId)))
+    )
+      threadBits &= ~PRIVATE_THREAD_HIDDEN_BITS;
+
+    const neededThreadBits = needed.reduce<bigint>(
+      (acc, flag) => acc | permissionFlags[flag],
+      0n,
+    );
+    const threadOk =
+      mode === "All"
+        ? hasAll(threadBits, neededThreadBits)
+        : hasAny(threadBits, neededThreadBits);
+    if (!threadOk)
+      throw new HttpException(HttpStatusCode.Forbidden, "Missing permission");
+
+    return {
+      space: parentResult.space,
+      channel,
+      permissions: BitField.fromBits(permissionFlags, threadBits),
+    };
+  }
+
   const space = await getSpace(channel.spaceId);
   if (!space)
     throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
   assertSpaceNotInLockdown(space);
+
+  if (
+    needed.includes("ViewChannel") &&
+    isNsfwChannel(channel, space) &&
+    !(await canSeeNsfw(userId.toString()))
+  )
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "Age verification is required to view NSFW content",
+    );
 
   if (BigInt(userId) !== BigInt(space.ownerId)) {
     const member = await getMember(space.id, userId, true);

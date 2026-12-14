@@ -43,6 +43,7 @@ import {
   ReadStateType,
   RelationshipType,
   type Snowflake,
+  THREAD_CHANNEL_TYPES,
   type VoiceState,
 } from "@mutualzz/types";
 import {
@@ -50,7 +51,16 @@ import {
   execNormalizedMany,
   normalizeJSON,
 } from "@mutualzz/util";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNull,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import { roleFlags } from "@mutualzz/bitfield";
 import { attachPresenceUser } from "@mutualzz/gateway/util/Calculations.ts";
 import { readStatesTable } from "@mutualzz/database/schemas/ReadState.ts";
@@ -66,6 +76,7 @@ import { mapUserProfileRow } from "./profileAssets.ts";
 import { serializeReminder } from "./Reminders.ts";
 import { countUnreadNotifications } from "./notifications.ts";
 import { serializeScheduledMessage } from "./messages/scheduledMessages.ts";
+import { loadReadyThreads } from "./threads.ts";
 
 export async function collectVisibleVoiceStates(
   userId: string,
@@ -80,6 +91,7 @@ export async function collectVisibleVoiceStates(
           with: {
             channels: {
               columns: { id: true, type: true },
+              where: notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
             },
           },
         },
@@ -347,6 +359,7 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
             },
           },
           channels: {
+            where: notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
             with: {
               roleOverwrites: true,
               memberOverwrites: true,
@@ -596,6 +609,7 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
     bookmarkedMessageIds: bookmarkRows.map((row) => row.messageId.toString()),
     reminders: reminderRows.map(serializeReminder),
     scheduledMessages: scheduledMessageRows.map(serializeScheduledMessage),
+    threads: await loadReadyThreads(String(user.id)),
     unreadNotificationCount,
   };
 };
@@ -889,6 +903,7 @@ export const getSpaceHydrated = async (id: string) => {
     with: {
       roles: true,
       channels: {
+        where: notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
         with: {
           parent: true,
           roleOverwrites: true,

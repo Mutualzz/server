@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-condition */
 import { Logger } from "@mutualzz/logger";
-import type { BaseEvent, EVENT } from "@mutualzz/types";
+import {
+  type BaseEvent,
+  type EVENT,
+  isThreadChannelType,
+} from "@mutualzz/types";
 import amqplib, {
   type Channel,
   type ChannelModel,
@@ -351,12 +355,32 @@ export const publishToStream = async (
   }
 };
 
+const CHANNEL_ROUTE_CACHE_LIMIT = 50_000;
+const channelRoutes = new Map<string, string>();
+
+const resolveChannelRoute = async (channelId: string) => {
+  const cached = channelRoutes.get(channelId);
+  if (cached) return cached;
+
+  const { getChannel } = await import("./Helpers");
+  const channel = await getChannel(channelId).catch(() => null);
+  if (!channel) return channelId;
+
+  const route =
+    isThreadChannelType(channel.type) && channel.parentId
+      ? String(channel.parentId)
+      : channelId;
+  if (channelRoutes.size >= CHANNEL_ROUTE_CACHE_LIMIT) channelRoutes.clear();
+  channelRoutes.set(channelId, route);
+  return route;
+};
+
 export const emitEvent = async (payload: BaseEvent) => {
-  const id = (
-    payload.space_id ||
-    payload.channel_id ||
-    payload.user_id
-  )?.toString();
+  const id = payload.space_id
+    ? payload.space_id.toString()
+    : payload.channel_id
+      ? await resolveChannelRoute(payload.channel_id.toString())
+      : payload.user_id?.toString();
   if (!id) {
     logger.error("No id provided for event emission");
     return;

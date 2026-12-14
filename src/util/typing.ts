@@ -21,7 +21,7 @@ export async function canTypeInChannel(userId: string, channelId: string) {
     return true;
   }
 
-  if (!channel.spaceId) return false;
+  if (!channel.spaceId || channel.type === ChannelType.Forum) return false;
   if (!(await getMember(channel.spaceId, userId, true))) return false;
 
   try {

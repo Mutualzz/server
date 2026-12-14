@@ -1,4 +1,5 @@
 import ChannelsController from "@mutualzz/rest/controllers/channels/channels.controller.ts";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
 import ChannelPermissionOverwritesController from "@mutualzz/rest/controllers/channels/channelPermissionOverwrites.controller.ts";
 import MessagesController from "@mutualzz/rest/controllers/messages.controller.ts";
 import ReactionsController from "@mutualzz/rest/controllers/reactions.controller.ts";
@@ -7,6 +8,8 @@ import { createLimiter, createRouter } from "@mutualzz/util";
 import { attachmentUpload, scanUploads, upload } from "@mutualzz/rest";
 import uploadQuotaMiddleware from "@mutualzz/rest/middlewares/uploadQuota.middleware";
 import DMsController from "@mutualzz/rest/controllers/channels/dms.controller.ts";
+import ThreadsController from "@mutualzz/rest/controllers/channels/threads.controller.ts";
+import ForumsController from "@mutualzz/rest/controllers/channels/forums.controller.ts";
 
 const router = createRouter();
 
@@ -16,6 +19,7 @@ router.post(
   createLimiter(60_000, 15),
   upload.single("icon"),
   scanUploads,
+  nsfwUploadCheck("channel_icon"),
   ChannelsController.create,
 );
 router.post("/@me", createLimiter(5_000, 10), DMsController.createDM);
@@ -24,6 +28,7 @@ router.post(
   createLimiter(5_000, 10),
   upload.single("icon"),
   scanUploads,
+  nsfwUploadCheck("channel_icon"),
   DMsController.createGroupDM,
 );
 router.delete(
@@ -63,12 +68,65 @@ router.patch(
   createLimiter(60_000, 20),
   upload.single("icon"),
   scanUploads,
+  nsfwUploadCheck("channel_icon", "channelId"),
   ChannelsController.update,
 );
 router.delete(
   "/:channelId",
   createLimiter(60_000, 15),
   ChannelsController.delete,
+);
+
+// Threads
+router.post(
+  "/:channelId/threads",
+  createLimiter(60_000, 10),
+  ThreadsController.create,
+);
+router.get(
+  "/:channelId/threads",
+  createLimiter(60_000, 60),
+  ThreadsController.list,
+);
+router.patch(
+  "/:channelId/thread",
+  createLimiter(60_000, 30),
+  ThreadsController.update,
+);
+router.get(
+  "/:channelId/thread-members",
+  createLimiter(60_000, 30),
+  ThreadsController.getMembers,
+);
+router.put(
+  "/:channelId/thread-members/:userId",
+  createLimiter(10_000, 10),
+  ThreadsController.addMember,
+);
+router.delete(
+  "/:channelId/thread-members/:userId",
+  createLimiter(10_000, 10),
+  ThreadsController.removeMember,
+);
+
+// Forums
+router.get(
+  "/:channelId/forum",
+  createLimiter(60_000, 60),
+  ForumsController.get,
+);
+router.patch(
+  "/:channelId/forum",
+  createLimiter(60_000, 20),
+  ForumsController.update,
+);
+router.post(
+  "/:channelId/forum-posts",
+  createLimiter(60_000, 10),
+  uploadQuotaMiddleware,
+  attachmentUpload.array("attachments", 10),
+  scanUploads,
+  ForumsController.createPost,
 );
 
 // Permission overwrites

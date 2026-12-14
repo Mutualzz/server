@@ -67,6 +67,7 @@ export async function onDiscordImportExecute(
   try {
     const result = await runDiscordImport({
       userId: this.userId,
+      ipAddress: this.ipAddress,
       guildId,
       spaceName,
       targetSpaceId,

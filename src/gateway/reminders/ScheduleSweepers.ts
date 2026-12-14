@@ -7,6 +7,7 @@ import {
   purgeScheduledAccountDeletions,
 } from "@mutualzz/util/accountDeletion";
 import { deleteQueuedStorage } from "@mutualzz/util/storageDeletions";
+import { archiveExpiredThreads } from "@mutualzz/util/threads";
 import { startSweeper } from "../util/Sweeper";
 
 const SWEEP_EVERY_MS = 5_000;
@@ -14,6 +15,7 @@ const CLEANUP_EVERY_MS = 60 * 60 * 1000;
 const DISCORD_IMPORT_LEAVE_EVERY_MS = 60_000;
 const STORAGE_DELETION_EVERY_MS = 15_000;
 const ACCOUNT_PURGE_EVERY_MS = 10 * 60 * 1000;
+const THREAD_ARCHIVE_EVERY_MS = 60_000;
 
 let started = false;
 
@@ -41,6 +43,11 @@ export const startScheduleSweepers = () => {
     "AccountDeletionPurge",
     ACCOUNT_PURGE_EVERY_MS,
     purgeScheduledAccountDeletions,
+  );
+  startSweeper(
+    "ThreadArchiveSweeper",
+    THREAD_ARCHIVE_EVERY_MS,
+    archiveExpiredThreads,
   );
   startSweeper(
     "DeletedAccountRecordCleanup",

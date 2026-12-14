@@ -145,6 +145,32 @@ export async function restrictChannelEvent(
     }
     case "ChannelDelete":
       return restrictDelete(socket, data);
+    case "ThreadCreate":
+    case "ThreadUpdate":
+      return data?.spaceId &&
+        (await canSocketViewChannel(
+          socket,
+          String(data.spaceId),
+          String(data.id),
+        ))
+        ? data
+        : null;
+    case "ThreadMembersUpdate": {
+      const userId = socket.userId ?? "";
+      if (
+        (data?.removedUserIds ?? []).map(String).includes(userId) ||
+        (data?.addedUserIds ?? []).map(String).includes(userId)
+      )
+        return data;
+      return data?.spaceId &&
+        (await canSocketViewChannel(
+          socket,
+          String(data.spaceId),
+          String(data.threadId),
+        ))
+        ? data
+        : null;
+    }
     case "ChannelDeleteBulk": {
       const channels = (data ?? []).filter((channel: APIChannel) =>
         restrictDelete(socket, channel),
