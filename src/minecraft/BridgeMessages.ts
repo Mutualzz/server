@@ -2,7 +2,10 @@ import { bridgeMessagesTable, bridgesTable, db } from "@mutualzz/database";
 import { Logger } from "@mutualzz/logger";
 import { Snowflake } from "@mutualzz/util";
 import { and, desc, eq, lt, sql } from "drizzle-orm";
-import type { MinecraftAdvancementDetails } from "@mutualzz/validators";
+import type {
+  MinecraftAdvancementDetails,
+  MinecraftPrisonDetails,
+} from "@mutualzz/validators";
 import type { PersistedBridgeEvent } from "./types";
 
 const logger = new Logger({ tag: "BridgeMessages" });
@@ -23,13 +26,15 @@ export interface StoredBridgeMessage {
     | "voice_join"
     | "voice_leave"
     | "death"
-    | "advancement";
+    | "advancement"
+    | "prison";
   name: string;
   content?: string;
   uuid?: string;
   userId?: string;
   avatarUrl?: string;
   advancement?: MinecraftAdvancementDetails;
+  prison?: MinecraftPrisonDetails;
   at: string;
 }
 
@@ -53,7 +58,7 @@ const storedFields = (
   event: PersistedBridgeEvent,
 ): Pick<
   StoredBridgeMessage,
-  "kind" | "content" | "avatarUrl" | "advancement"
+  "kind" | "content" | "avatarUrl" | "advancement" | "prison"
 > => {
   switch (event.type) {
     case "CHAT":
@@ -75,6 +80,7 @@ const storedFields = (
         kind: event.data.kind,
         content: event.data.message,
         advancement: event.data.advancement,
+        prison: event.data.prison,
       };
   }
 };
@@ -84,7 +90,7 @@ export const persistBridgeEvent = async (event: PersistedBridgeEvent) => {
   const sourceKey =
     event.sourceId ?? data.sourceId ?? `${event.type}:${Snowflake.generate()}`;
   const id = BigInt(Snowflake.generate());
-  const { kind, content, avatarUrl, advancement } = storedFields(event);
+  const { kind, content, avatarUrl, advancement, prison } = storedFields(event);
 
   try {
     await db
@@ -101,7 +107,13 @@ export const persistBridgeEvent = async (event: PersistedBridgeEvent) => {
         uuid: data.uuid ?? null,
         userId: data.userId ?? null,
         avatarUrl: avatarUrl ?? null,
-        details: advancement ? { advancement } : null,
+        details:
+          advancement || prison
+            ? {
+                ...(advancement && { advancement }),
+                ...(prison && { prison }),
+              }
+            : null,
       })
       .onConflictDoNothing({ target: bridgeMessagesTable.sourceKey });
 
@@ -156,6 +168,7 @@ export const listBridgeMessages = async (
     userId: row.userId ?? undefined,
     avatarUrl: row.avatarUrl ?? undefined,
     advancement: row.details?.advancement,
+    prison: row.details?.prison,
     at: row.createdAt.toISOString(),
   }));
 };

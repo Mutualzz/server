@@ -138,6 +138,7 @@ export const handleGameEvent = async (
     kind: event.kind,
     message: event.message,
     advancement: event.advancement,
+    prison: event.prison,
   };
 
   await publishBridgeEvent({

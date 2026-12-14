@@ -9,7 +9,10 @@ import { emitEvent, fireAndForget, Snowflake } from "@mutualzz/util";
 import { remoteVoid } from "@mutualzz/util/Services.ts";
 import { and, eq, isNull } from "drizzle-orm";
 import { subscribeBridge } from "./BridgeBus";
-import type { MinecraftAdvancementDetails } from "@mutualzz/validators";
+import type {
+  MinecraftAdvancementDetails,
+  MinecraftPrisonDetails,
+} from "@mutualzz/validators";
 import type { BridgeEvent, BridgeSource, PersistedBridgeEvent } from "./types";
 
 const logger = new Logger({ tag: "AppBridgePeer" });
@@ -39,9 +42,10 @@ export interface GatewayBridgePlayerPayload {
 }
 
 export interface GatewayBridgeGameEventPayload extends GatewayBridgePlayerPayload {
-  kind: "death" | "advancement";
+  kind: "death" | "advancement" | "prison";
   content: string;
   advancement?: MinecraftAdvancementDetails;
+  prison?: MinecraftPrisonDetails;
 }
 
 export interface GatewayBridgeVoicePayload {
@@ -268,6 +272,7 @@ class LocalBridgePeer {
           kind: event.data.kind,
           content: event.data.message,
           advancement: event.data.advancement,
+          prison: event.data.prison,
         } satisfies GatewayBridgeGameEventPayload);
         return;
       case "PRESENCE":

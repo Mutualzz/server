@@ -6,6 +6,7 @@ import {
   minecraftAvatarUrl,
   type BridgeChatPayload,
   type BridgeEvent,
+  type BridgeGameEventPayload,
   type PersistedBridgeEvent,
   isPersistedBridgeEvent,
 } from "@mutualzz/minecraft";
@@ -45,9 +46,20 @@ const discordContent = (event: PersistedBridgeEvent): string => {
     case "VOICE_LEAVE":
       return `**${event.data.name}** left voice in ${voiceChannelLabel(event.data.channelName)}`;
     case "GAME_EVENT":
-      return `${GAME_EVENT_EMOJI[event.data.kind]} ${event.data.message}`;
+      return `${gameEventEmoji(event.data)} ${event.data.message}`;
   }
 };
+
+const PRISON_EMOJI = {
+  prestige: "⭐",
+  rank: "🏅",
+  enchant: "✨",
+} as const;
+
+const gameEventEmoji = (data: BridgeGameEventPayload) =>
+  data.kind === "prison" && data.prison
+    ? PRISON_EMOJI[data.prison.type]
+    : GAME_EVENT_EMOJI[data.kind];
 
 const ITEM_TEXTURE_BASE =
   "https://assets.mcasset.cloud/26.1.2/assets/minecraft/textures/item";
@@ -176,9 +188,8 @@ export class DiscordBridgePeer {
         return false;
 
       return (
-        channel
-          .permissionsFor(member)
-          ?.has(PermissionFlagsBits.ViewChannel) ?? false
+        channel.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel) ??
+        false
       );
     } catch {
       return false;

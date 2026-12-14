@@ -17,10 +17,12 @@ import type {
   InventoryEditExpected,
   InventoryEditOp,
   MinecraftAdvancementDetails,
+  MinecraftPrisonDetails,
 } from "@mutualzz/validators";
 
 export interface BridgeMessageDetails {
   advancement?: MinecraftAdvancementDetails;
+  prison?: MinecraftPrisonDetails;
 }
 
 export const bridgesTable = pgTable(

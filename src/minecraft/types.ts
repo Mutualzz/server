@@ -1,4 +1,7 @@
-import type { MinecraftAdvancementDetails } from "@mutualzz/validators";
+import type {
+  MinecraftAdvancementDetails,
+  MinecraftPrisonDetails,
+} from "@mutualzz/validators";
 
 export type BridgeSource = "minecraft" | "discord" | "app";
 
@@ -26,9 +29,10 @@ export interface BridgePlayerPayload {
 }
 
 export interface BridgeGameEventPayload extends BridgePlayerPayload {
-  kind: "death" | "advancement";
+  kind: "death" | "advancement" | "prison";
   message: string;
   advancement?: MinecraftAdvancementDetails;
+  prison?: MinecraftPrisonDetails;
 }
 
 /** Quiet announce when a player joins/leaves Mutualzz voice from Minecraft. */
@@ -118,6 +122,7 @@ export const GAME_EVENT_EMOJI: Record<BridgeGameEventPayload["kind"], string> =
   {
     death: "💀",
     advancement: "🏆",
+    prison: "⛏️",
   };
 
 export type MinecraftClientOp =
