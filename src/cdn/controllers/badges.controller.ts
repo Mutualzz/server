@@ -1,4 +1,5 @@
 import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { SERVER_ROOT } from "@mutualzz/util/serverRoot";
 import { badgeFlags } from "@mutualzz/bitfield";
 import { badgeCache, getCache } from "@mutualzz/cache";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
@@ -12,10 +13,7 @@ import sharp, { type FormatEnum } from "sharp";
 import { MIME_TYPES } from "../Constants";
 import { limitRender } from "../utils/render";
 
-const LOCAL_ASSETS_DIR = path.join(
-  import.meta.dirname,
-  "../../../assets/badges",
-);
+const LOCAL_ASSETS_DIR = path.join(SERVER_ROOT, "assets", "badges");
 
 const DEFAULT_RASTER_SIZE = 128;
 

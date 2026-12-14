@@ -1,4 +1,5 @@
 import type { LogLevel } from "@mutualzz/logger";
+import { existsSync } from "node:fs";
 import { getClientIp } from "@mutualzz/util";
 import { closeHttpServer } from "@mutualzz/util/closeHttpServer";
 import bodyParser from "body-parser";
@@ -113,7 +114,12 @@ export class Server {
   }
 
   private async initRoutes() {
-    const routesBaseDir = path.join(import.meta.dirname, "routes");
+    const routesBaseDir = [
+      path.join(import.meta.dirname, "routes"),
+      path.join(import.meta.dirname, "cdn", "routes"),
+    ].find((directory) => existsSync(directory));
+    if (!routesBaseDir)
+      throw new Error(`Routes folder not found near ${import.meta.dirname}`);
 
     logger.debug(`Loading routes from ${routesBaseDir}`);
 

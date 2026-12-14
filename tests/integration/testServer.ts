@@ -306,6 +306,7 @@ export const startTestServer = async ({
 
     return {
       pool,
+      env: sharedEnv,
       request,
       login,
       stop,

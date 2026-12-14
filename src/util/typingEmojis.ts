@@ -13,10 +13,7 @@ export type TypingEmojiInput =
   | { type: "expression"; id: string };
 
 const rejectEmoji = () =>
-  new HttpException(
-    HttpStatusCode.BadRequest,
-    "You can't use that emoji as a typing indicator",
-  );
+  new HttpException(HttpStatusCode.BadRequest, "You can't use that emoji here");
 
 const canUseExternalEmojis = async (spaceId: string, userId: string) => {
   try {
@@ -31,7 +28,7 @@ const canUseExternalEmojis = async (spaceId: string, userId: string) => {
   }
 };
 
-async function resolveSlot(
+export async function resolveEmojiSlot(
   userId: string,
   slot: TypingEmojiInput,
   contextSpaceId: string | null,
@@ -74,7 +71,7 @@ export async function resolveTypingEmojis(
   if (input.length !== 3) throw rejectEmoji();
 
   const [first, second, third] = await Promise.all(
-    input.map((slot) => resolveSlot(userId, slot, contextSpaceId)),
+    input.map((slot) => resolveEmojiSlot(userId, slot, contextSpaceId)),
   );
   return [first, second, third];
 }

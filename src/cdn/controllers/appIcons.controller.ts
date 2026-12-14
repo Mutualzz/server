@@ -1,4 +1,5 @@
 import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { SERVER_ROOT } from "@mutualzz/util/serverRoot";
 import { appIconCache, getCache } from "@mutualzz/cache";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { bucketName, s3Client } from "@mutualzz/util";
@@ -16,10 +17,7 @@ import {
 } from "./applications.controller";
 import { limitRender, resizeSquare } from "../utils/render";
 
-const LOCAL_ASSETS_DIR = path.join(
-  import.meta.dirname,
-  "../../../assets/app-icons",
-);
+const LOCAL_ASSETS_DIR = path.join(SERVER_ROOT, "assets", "app-icons");
 
 async function readLocalIcon(id: string) {
   try {

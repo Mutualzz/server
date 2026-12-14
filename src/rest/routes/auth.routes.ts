@@ -24,14 +24,14 @@ router.post(`/login`, createLimiter(30_000, 10), AuthController.login);
 router.post(`/logout`, createLimiter(30_000, 30), AuthController.logout);
 router.post(`/register`, createLimiter(30_000, 10), AuthController.register);
 router.post(
-    "/forgot-password",
-    createLimiter(30_000, 10),
-    AuthController.forgotPassword,
+  "/forgot-password",
+  createLimiter(30_000, 10),
+  AuthController.forgotPassword,
 );
 router.post(
-    "/reset-password",
-    createLimiter(30_000, 10),
-    AuthController.resetPassword,
+  "/reset-password",
+  createLimiter(30_000, 10),
+  AuthController.resetPassword,
 );
 
 export default router;

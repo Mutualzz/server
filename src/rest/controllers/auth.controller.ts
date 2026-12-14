@@ -7,6 +7,7 @@ import {
   fireAndForget,
   generateSessionId,
   genRandColor,
+  getAuthToken,
   getClientIp,
   postmark,
   redis,
@@ -225,7 +226,7 @@ export default class AuthController {
 
   static async logout(req: Request, res: Response, next: NextFunction) {
     try {
-      const token = req.headers.authorization?.split(" ")[1];
+      const token = getAuthToken(req.headers.authorization);
       if (token) await revokeSession(token, false);
 
       res.status(HttpStatusCode.Success).json({ success: true });
