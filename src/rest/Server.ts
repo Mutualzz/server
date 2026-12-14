@@ -8,7 +8,7 @@ import fg from "fast-glob";
 import helmet from "helmet";
 import { createServer } from "http";
 import multer from "multer";
-import { mkdirSync, openAsBlob } from "node:fs";
+import { existsSync, mkdirSync, openAsBlob } from "node:fs";
 import { open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "path";
@@ -25,10 +25,23 @@ import {
   detectMediaType,
   fontMimeTypeForFilename,
   isFontBuffer,
-  reportToNCMEC,
   validateAttachment,
 } from "@mutualzz/util/contentSafety";
-import { createLimiter, getClientIp } from "@mutualzz/util";
+import {
+  alertScannerFailure,
+  createLimiter,
+  getClientIp,
+  handleChildSafetyMatch,
+  purgeExpiredQuarantine,
+  submitPendingIncidents,
+} from "@mutualzz/util";
+import { startSweeper } from "@mutualzz/gateway/util/Sweeper";
+import { runLinkSignalsIfDue } from "@mutualzz/util/linkSignals";
+import {
+  extractPdfImages,
+  isPdfBuffer,
+  UnscannablePdfError,
+} from "@mutualzz/util/pdfImages";
 import { closeHttpServer } from "@mutualzz/util/closeHttpServer";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import type { NextFunction, Request, Response } from "express";
@@ -44,6 +57,9 @@ BigInt.prototype.toJSON = function () {
 };
 
 const UPLOAD_FOLDER = path.join(tmpdir(), "mutualzz-uploads");
+const NCMEC_SWEEP_EVERY_MS = 30_000;
+const QUARANTINE_PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
+const LINK_SIGNALS_CHECK_EVERY_MS = 60 * 60 * 1000;
 const FILE_HEAD_BYTES = 64;
 
 const uploadFileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
@@ -106,7 +122,7 @@ export const scanUploads = async (
     res.once("close", () => removeUploadedFiles(files));
 
     const user = req.user;
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+
     if (!user)
       return next(
         new HttpException(HttpStatusCode.Unauthorized, "Unauthorized"),
@@ -125,30 +141,77 @@ export const scanUploads = async (
           new HttpException(HttpStatusCode.BadRequest, "File type not allowed"),
         );
 
-      const isDeclaredMedia =
-        file.mimetype.startsWith("image/") ||
-        file.mimetype.startsWith("video/") ||
-        file.mimetype.startsWith("audio/");
-      const mediaType =
-        detectMediaType(head) ?? (isDeclaredMedia ? file.mimetype : null);
+      let matchedMimeType: string | null = null;
 
-      if (!mediaType) continue;
+      try {
+        if (isPdfBuffer(head)) {
+          const pdfBuffer = file.buffer ?? (await readFile(file.path));
+          for await (const imageBuffer of extractPdfImages(pdfBuffer))
+            if (await checkArachnid(imageBuffer, "image/png")) {
+              matchedMimeType = "application/pdf";
+              break;
+            }
+        } else {
+          if (file.mimetype === "application/pdf")
+            throw new UnscannablePdfError("PDF header is missing");
 
-      const arachnidMatch = await checkArachnid(
-        file.buffer ?? (await openAsBlob(file.path, { type: mediaType })),
-        mediaType,
-      );
+          const isDeclaredMedia =
+            file.mimetype.startsWith("image/") ||
+            file.mimetype.startsWith("video/") ||
+            file.mimetype.startsWith("audio/");
+          const mediaType =
+            detectMediaType(head) ?? (isDeclaredMedia ? file.mimetype : null);
 
-      if (arachnidMatch) {
-        reportToNCMEC({
-          userId: user.id,
-          username: user.username,
-          email: user.email,
-          ipAddress: getClientIp(req) ?? "unknown",
-          uploadedAt,
-          buffer: file.buffer ?? (await readFile(file.path)),
-          filename: file.originalname,
-        }).catch((err) => logger.error(`[NCMEC] Report failed`, err));
+          if (!mediaType) continue;
+
+          if (
+            await checkArachnid(
+              file.buffer ?? (await openAsBlob(file.path, { type: mediaType })),
+              mediaType,
+            )
+          )
+            matchedMimeType = mediaType;
+        }
+      } catch (error) {
+        if (error instanceof UnscannablePdfError) {
+          logger.warn(`[ChildSafety] ${error.message}`);
+          return next(
+            new HttpException(
+              HttpStatusCode.BadRequest,
+              "This PDF couldn't be checked, so it can't be uploaded",
+            ),
+          );
+        }
+
+        alertScannerFailure(error);
+        return next(
+          new HttpException(
+            HttpStatusCode.ServiceUnavailable,
+            "Uploads are temporarily unavailable, try again in a moment",
+          ),
+        );
+      }
+
+      if (matchedMimeType) {
+        const routeParams = req.params as Record<string, string | undefined>;
+
+        try {
+          await handleChildSafetyMatch({
+            user,
+            ipAddress: getClientIp(req) ?? "unknown",
+            uploadedAt: new Date(uploadedAt),
+            buffer: file.buffer ?? (await readFile(file.path)),
+            filename: file.originalname,
+            mimeType: matchedMimeType,
+            route: req.originalUrl,
+            detector: "arachnid",
+            spaceId: routeParams.spaceId,
+            channelId: routeParams.channelId,
+            postId: routeParams.postId,
+          });
+        } catch (error) {
+          logger.error("[ChildSafety] Match handling failed", error);
+        }
 
         return next(
           new HttpException(
@@ -178,6 +241,22 @@ export class Server {
 
   async start() {
     await this.init();
+
+    startSweeper(
+      "NcmecReportSweeper",
+      NCMEC_SWEEP_EVERY_MS,
+      submitPendingIncidents,
+    );
+    startSweeper(
+      "QuarantinePurge",
+      QUARANTINE_PURGE_EVERY_MS,
+      purgeExpiredQuarantine,
+    );
+    startSweeper(
+      "LinkSignals",
+      LINK_SIGNALS_CHECK_EVERY_MS,
+      runLinkSignalsIfDue,
+    );
 
     this.http.listen(this.port, () => {
       logger.info(`Server is running on port ${this.port}`);
@@ -229,8 +308,6 @@ export class Server {
           userAgent: req.headers["user-agent"],
           contentLength: Number(contentLength),
           slow: isSlow ? "Yes" : "No",
-          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-          user: req.user ? `${req.user.id} (${req.user.username})` : "no user",
         });
       });
 
@@ -289,7 +366,12 @@ export class Server {
   }
 
   private async initRoutes() {
-    const routesBaseDir = path.join(import.meta.dirname, "routes");
+    const routesBaseDir = [
+      path.join(import.meta.dirname, "routes"),
+      path.join(import.meta.dirname, "rest", "routes"),
+    ].find((directory) => existsSync(directory));
+    if (!routesBaseDir)
+      throw new Error(`Routes folder not found near ${import.meta.dirname}`);
 
     logger.debug(`Loading routes from ${routesBaseDir}`);
 

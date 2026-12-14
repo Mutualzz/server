@@ -3,6 +3,7 @@ import {
   allowLongStatements,
   bridgesTable,
   channelsTable,
+  childSafetyIncidentsTable,
   db,
   deletedAccountRecordsTable,
   expressionsTable,
@@ -94,7 +95,11 @@ const collectStoragePrefixes = async (
 
   if (ownedSpaceIds.length === 0) return prefixes;
 
-  for (const spaceId of ownedSpaceIds) prefixes.add(`icons/spaces/${spaceId}/`);
+  for (const spaceId of ownedSpaceIds) {
+    prefixes.add(`icons/spaces/${spaceId}/`);
+    prefixes.add(`banners/spaces/${spaceId}/`);
+    prefixes.add(`invite-backgrounds/spaces/${spaceId}/`);
+  }
 
   const channels = await db
     .select({ id: channelsTable.id })
@@ -133,6 +138,18 @@ export const hardDeleteUser = async ({
   });
 
   if (!user) return false;
+
+  const childSafetyIncident =
+    await db.query.childSafetyIncidentsTable.findFirst({
+      columns: { id: true },
+      where: eq(childSafetyIncidentsTable.userId, userId),
+    });
+  if (childSafetyIncident) {
+    logger.warn(
+      `Refusing to delete ${userId}: child-safety incident ${childSafetyIncident.id}`,
+    );
+    return false;
+  }
 
   const ownedSpaces = await db
     .select({ id: spacesTable.id })
@@ -276,6 +293,7 @@ export const purgeScheduledAccountDeletions = async () => {
         isNotNull(usersTable.deletionScheduledAt),
         lt(usersTable.deletionScheduledAt, graceCutoff),
         sql`not ${hasPendingReport}`,
+        sql`not exists (select 1 from ${childSafetyIncidentsTable} where ${childSafetyIncidentsTable.userId} = ${usersTable.id})`,
       ),
     )
     .limit(PURGE_BATCH_SIZE);

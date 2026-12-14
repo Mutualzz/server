@@ -3,6 +3,9 @@ const NCMEC_BASE =
     ? "https://report.cybertip.org/ispws"
     : "https://exttest.cybertip.org/ispws";
 
+export const hasNcmecCredentials = () =>
+  Boolean(process.env.NCMEC_USER && process.env.NCMEC_PASS);
+
 const NCMEC_AUTH = Buffer.from(
   `${process.env.NCMEC_USER}:${process.env.NCMEC_PASS}`,
 ).toString("base64");
@@ -122,6 +125,8 @@ export const checkPhotoDNA = async (buffer: Buffer): Promise<boolean> => {
 };
 
 // Arachnid Shield hash scan
+const ARACHNID_NO_MATCH = "no-known-match";
+
 export const checkArachnid = async (
   content: Buffer | Blob,
   mimetype: string,
@@ -139,8 +144,13 @@ export const checkArachnid = async (
     body: content instanceof Blob ? content : Buffer.from(content),
   });
 
+  if (!res.ok) throw new Error(`Arachnid responded ${res.status}`);
+
   const data = await res.json();
-  return data.is_match === true;
+  if (typeof data.classification !== "string")
+    throw new Error("Arachnid response is missing classification");
+
+  return data.classification !== ARACHNID_NO_MATCH;
 };
 
 const escapeXml = (value: string) =>
@@ -151,6 +161,32 @@ const escapeXml = (value: string) =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
 
+const readXmlTag = (body: string, tag: string) =>
+  body.match(new RegExp(`<${tag}>([^<]*)</${tag}>`))?.[1];
+
+const expectNcmecSuccess = async (response: Response, step: string) => {
+  const body = await response.text();
+  if (!response.ok || readXmlTag(body, "responseCode") !== "0")
+    throw new Error(`NCMEC ${step} failed (${response.status}): ${body}`);
+  return body;
+};
+
+const xmlHeaders = {
+  Authorization: `Basic ${NCMEC_AUTH}`,
+  "Content-Type": "application/xml",
+  Accept: "application/xml",
+};
+
+const postReportIdForm = (path: string, reportId: string) =>
+  fetch(`${NCMEC_BASE}/${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${NCMEC_AUTH}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ id: reportId }),
+  });
+
 export const reportToNCMEC = async (opts: {
   userId: string;
   username: string;
@@ -159,77 +195,87 @@ export const reportToNCMEC = async (opts: {
   uploadedAt: string;
   buffer: Buffer;
   filename: string;
+  additionalInfo?: string;
 }): Promise<string> => {
-  const headers = {
-    Authorization: `Basic ${NCMEC_AUTH}`,
-    "Content-Type": "application/xml",
-    Accept: "application/xml",
-  };
+  const additionalInfoXml = opts.additionalInfo
+    ? `\n  <additionalInfo>${escapeXml(opts.additionalInfo)}</additionalInfo>`
+    : "";
 
   const submitXml = `<?xml version="1.0" encoding="UTF-8"?>
-  <report>
-    <incidentType>
-      <value>Child Pornography (possession, manufacture, and distribution)</value>
-    </incidentType>
+<report>
+  <incidentSummary>
+    <incidentType>Child Pornography (possession, manufacture, and distribution)</incidentType>
     <incidentDateTime>${opts.uploadedAt}</incidentDateTime>
-    <reporter>
-      <reportingPerson><email>trust-safety@mutualzz.com</email></reportingPerson>
-    </reporter>
-    <personOrUserReported>
-      <espIdentifier>${escapeXml(opts.userId)}</espIdentifier>
-      <screenName>${escapeXml(opts.username)}</screenName>
-      <email>${escapeXml(opts.email)}</email>
-      <ipCaptureEvent>
-        <ipAddress>${escapeXml(opts.ipAddress)}</ipAddress>
-        <eventName>file_upload</eventName>
-        <dateTime>${opts.uploadedAt}</dateTime>
-      </ipCaptureEvent>
-    </personOrUserReported>
-  </report>`;
+  </incidentSummary>
+  <reporter>
+    <reportingPerson><email>trust-safety@mutualzz.com</email></reportingPerson>
+  </reporter>
+  <personOrUserReported>
+    <personOrUserReportedPerson><email>${escapeXml(opts.email)}</email></personOrUserReportedPerson>
+    <espIdentifier>${escapeXml(opts.userId)}</espIdentifier>
+    <screenName>${escapeXml(opts.username)}</screenName>
+    <ipCaptureEvent>
+      <ipAddress>${escapeXml(opts.ipAddress)}</ipAddress>
+      <eventName>Upload</eventName>
+      <dateTime>${opts.uploadedAt}</dateTime>
+    </ipCaptureEvent>
+  </personOrUserReported>${additionalInfoXml}
+</report>`;
 
-  const submitRes = await fetch(`${NCMEC_BASE}/submit`, {
-    method: "POST",
-    headers,
-    body: submitXml,
-  });
-  const submitText = await submitRes.text();
-  const reportIdMatch = submitText.match(/<reportId>(\d+)<\/reportId>/);
-  if (!reportIdMatch) throw new Error(`NCMEC submit failed: ${submitText}`);
-  const reportId = reportIdMatch[1];
+  const submitBody = await expectNcmecSuccess(
+    await fetch(`${NCMEC_BASE}/submit`, {
+      method: "POST",
+      headers: xmlHeaders,
+      body: submitXml,
+    }),
+    "submit",
+  );
+  const reportId = readXmlTag(submitBody, "reportId");
+  if (!reportId)
+    throw new Error(`NCMEC submit returned no reportId: ${submitBody}`);
 
-  const form = new FormData();
-  form.append("id", reportId);
-  form.append("file", new Blob([Buffer.from(opts.buffer)]), opts.filename);
-  await fetch(`${NCMEC_BASE}/upload`, {
-    method: "POST",
-    headers: { Authorization: `Basic ${NCMEC_AUTH}` },
-    body: form,
-  });
+  try {
+    const form = new FormData();
+    form.append("id", reportId);
+    form.append("file", new Blob([Buffer.from(opts.buffer)]), opts.filename);
+    const uploadBody = await expectNcmecSuccess(
+      await fetch(`${NCMEC_BASE}/upload`, {
+        method: "POST",
+        headers: { Authorization: `Basic ${NCMEC_AUTH}` },
+        body: form,
+      }),
+      "upload",
+    );
+    const fileId = readXmlTag(uploadBody, "fileId");
+    if (!fileId)
+      throw new Error(`NCMEC upload returned no fileId: ${uploadBody}`);
 
-  const fileinfoXml = `<?xml version="1.0" encoding="UTF-8"?>
-<fileInfo>
+    const fileDetailsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<fileDetails>
   <reportId>${reportId}</reportId>
-  <fileId>file-1</fileId>
+  <fileId>${escapeXml(fileId)}</fileId>
+  <originalFileName>${escapeXml(opts.filename)}</originalFileName>
+  <uploadedToEspTimestamp>${opts.uploadedAt}</uploadedToEspTimestamp>
   <fileViewedByEsp>false</fileViewedByEsp>
-  <fileUploadedDateTime>${opts.uploadedAt}</fileUploadedDateTime>
   <publiclyAvailable>false</publiclyAvailable>
-</fileInfo>`;
-  await fetch(`${NCMEC_BASE}/fileinfo`, {
-    method: "POST",
-    headers,
-    body: fileinfoXml,
-  });
+</fileDetails>`;
+    await expectNcmecSuccess(
+      await fetch(`${NCMEC_BASE}/fileinfo`, {
+        method: "POST",
+        headers: xmlHeaders,
+        body: fileDetailsXml,
+      }),
+      "fileinfo",
+    );
 
-  const finishXml = `<?xml version="1.0" encoding="UTF-8"?>
-  <finish><reportId>${reportId}</reportId></finish>`;
-  const finishRes = await fetch(`${NCMEC_BASE}/finish`, {
-    method: "POST",
-    headers,
-    body: finishXml,
-  });
-  const finishText = await finishRes.text();
-  if (!finishText.includes("<responseCode>success</responseCode>"))
-    throw new Error(`NCMEC finish failed: ${finishText}`);
+    await expectNcmecSuccess(
+      await postReportIdForm("finish", reportId),
+      "finish",
+    );
+  } catch (error) {
+    await postReportIdForm("retract", reportId).catch(() => undefined);
+    throw error;
+  }
 
   return reportId;
 };

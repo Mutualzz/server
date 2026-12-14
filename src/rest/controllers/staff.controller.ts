@@ -34,6 +34,7 @@ import {
   generateAppealToken,
   getUser,
   hardDeleteUser,
+  hasChildSafetyIncident,
   postmark,
   publicUserColumns,
   redis,
@@ -41,6 +42,7 @@ import {
   requireFounder,
   requireStaff,
   resolveUserIdentifier,
+  setUserDisabled,
   Snowflake,
 } from "@mutualzz/util";
 import {
@@ -390,79 +392,24 @@ export default class StaffController {
           "Cannot disable your own account",
         );
 
-      const newFlags = BitField.fromString(userFlags, target.flags.toString())
-        .set("Disabled", disabled)
-        .toBigInt();
+      if (!disabled && (await hasChildSafetyIncident(target.id)))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "This account has a child-safety incident and can't be re-enabled here",
+        );
 
-      await db
-        .update(usersTable)
-        .set({ flags: newFlags })
-        .where(eq(usersTable.id, BigInt(target.id)))
-        .execute();
-
-      await db.insert(staffActionsTable).values({
-        id: BigInt(Snowflake.generate()),
-        actorId: BigInt(actor.id),
-        targetId: BigInt(target.id),
-        action: (disabled
-          ? "user.disable"
-          : "user.enable") satisfies StaffActionType,
+      const updated = await setUserDisabled({
+        target,
+        actorId: actor.id,
+        disabled,
         reason: reason ?? null,
+        notifyUser: true,
       });
-
-      await Promise.all([
-        deleteCache("authUser", target.id),
-        deleteCache("user", target.id),
-      ]);
-
-      if (disabled) {
-        await revokeAllSessions(target.id);
-
-        fireAndForget(
-          () =>
-            emitEvent({
-              event: "UserForceLogout",
-              user_id: target.id,
-              data: {},
-            }),
-          { label: "event:UserForceLogout (staff.setDisabled)" },
-        );
-
-        fireAndForget(
-          async () => {
-            const appealToken = await generateAppealToken(target.id);
-
-            const sentEmail = await postmark.sendEmailWithTemplate({
-              From: "moderation@mutualzz.com",
-              To: target.email,
-              MessageStream: "account-moderation",
-              TemplateAlias: "account-disabled",
-              TemplateModel: {
-                username: target.username,
-                reason,
-                appealUrl: buildAppealUrl(appealToken),
-              },
-            });
-
-            if (sentEmail.ErrorCode !== 0)
-              throw new Error(
-                `Postmark ErrorCode ${sentEmail.ErrorCode}: ${sentEmail.Message}`,
-              );
-          },
-          { label: "email:account-disabled" },
-        );
-      }
-
-      const updated = await getUser(target.id, true);
       if (!updated)
         throw new HttpException(
           HttpStatusCode.InternalServerError,
           "Failed to update user",
         );
-
-      fireAndForget(() => emitUserUpdate(updated), {
-        label: "event:UserUpdate (staff.setDisabled)",
-      });
 
       res.status(HttpStatusCode.Success).json(updated);
     } catch (err) {
@@ -703,6 +650,12 @@ export default class StaffController {
 
       if (mode === "hard") {
         requireFounder(actor);
+
+        if (await hasChildSafetyIncident(target.id))
+          throw new HttpException(
+            HttpStatusCode.Forbidden,
+            "This account has a child-safety incident and must be kept",
+          );
 
         await revokeAllSessions(target.id);
 

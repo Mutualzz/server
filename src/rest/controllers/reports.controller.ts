@@ -10,7 +10,11 @@ import {
   themesTable,
 } from "@mutualzz/database";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
-import { resolveUserIdentifier, Snowflake } from "@mutualzz/util";
+import {
+  alertChildSafetyReport,
+  resolveUserIdentifier,
+  Snowflake,
+} from "@mutualzz/util";
 import { validateCreateReportBody } from "@mutualzz/validators";
 import { eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
@@ -95,14 +99,19 @@ export default class ReportsController {
           "Reported content not found",
         );
 
+      const reportId = BigInt(Snowflake.generate());
+
       await db.insert(reportsTable).values({
-        id: BigInt(Snowflake.generate()),
+        id: reportId,
         reporterId: BigInt(user.id),
         targetType,
         targetId: BigInt(targetId),
         reason,
         description: description ?? null,
       });
+
+      if (reason === "child_safety")
+        alertChildSafetyReport(reportId, targetType, targetId);
 
       res.status(HttpStatusCode.Success).json({ success: true });
     } catch (err) {

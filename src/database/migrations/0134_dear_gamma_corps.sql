@@ -1,0 +1,2 @@
+ALTER TABLE "child_safety_incidents" ADD COLUMN "isTest" boolean NOT NULL;--> statement-breakpoint
+ALTER TABLE "child_safety_incidents" ADD COLUMN "ncmecNextAttemptAt" timestamp with time zone DEFAULT now() NOT NULL;

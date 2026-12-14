@@ -33,6 +33,7 @@ export async function applySpaceLockdown(
   spaceId: string,
   actorId: string,
   reason: string,
+  { notifyOwner = true }: { notifyOwner?: boolean } = {},
 ) {
   const space = await db.query.spacesTable.findFirst({
     where: eq(spacesTable.id, BigInt(spaceId)),
@@ -98,7 +99,7 @@ export async function applySpaceLockdown(
     reason,
   });
 
-  if (space.owner?.email) {
+  if (notifyOwner && space.owner?.email) {
     fireAndForget(
       async () => {
         const appealToken = await generateSpaceAppealToken(
