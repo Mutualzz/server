@@ -11,3 +11,5 @@ export * from "./SpaceDiscordImport";
 export * from "./SpaceMemberNotificationSettings";
 export * from "./SpacePartnerApplication";
 export * from "./SpacePartnerApplicationRelations";
+export * from "./SpaceDiscoveryApplication";
+export * from "./SpaceDiscoveryApplicationRelations";

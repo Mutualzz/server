@@ -135,6 +135,28 @@ const pushContent = async (
         title: "Partner application declined",
         body: `Your partner application for ${input.data?.spaceName ?? "your space"} was declined.`,
       };
+    case "space_discovery_approved":
+      return {
+        title: "Your space is in Explore",
+        body: `${input.data?.spaceName ?? "Your space"} is now listed in Explore.`,
+      };
+    case "space_discovery_rejected":
+      return {
+        title: "Explore application declined",
+        body: input.data?.reason
+          ? `Your Explore application for ${input.data?.spaceName ?? "your space"} was declined: ${input.data.reason}`
+          : `Your Explore application for ${input.data?.spaceName ?? "your space"} was declined.`,
+      };
+    case "space_discovery_delisted":
+      return {
+        title: "Your space was removed from Explore",
+        body: `Mutualzz staff removed ${input.data?.spaceName ?? "your space"} from Explore: ${input.data?.reason ?? ""}`,
+      };
+    case "space_discovery_application":
+      return {
+        title: "New Explore application",
+        body: `${input.data?.spaceName ?? "A space"} applied to be listed in Explore.`,
+      };
     case "space_vanity_changed":
       return {
         title: "Your space was updated",
@@ -151,6 +173,43 @@ const pushContent = async (
       return {
         title: "A cosmetic was removed",
         body: `${input.data?.cosmeticName ?? "A cosmetic"} was removed by Mutualzz staff and no longer shows anywhere.`,
+      };
+    case "child_safety_alert":
+      return {
+        title: "Child-safety alert",
+        body: "Open the staff panel to review it.",
+      };
+    case "safety_media_removed":
+      return {
+        title: "An upload was removed",
+        body: `${input.data?.filename ?? "Your upload"} was removed by ${input.data?.afterReview ? "Mutualzz staff after a review" : "the safety filter"}. If you think this is a mistake, contact support.`,
+      };
+    case "safety_post_marked_nsfw":
+      return {
+        title: "Your post was marked NSFW",
+        body: `${input.data?.afterReview ? "Mutualzz staff" : "The safety filter"} marked your post NSFW, so only people who can see NSFW content see it.`,
+      };
+    case "safety_media_review":
+      return {
+        title: "An upload is being reviewed",
+        body: `${input.data?.filename ?? "Your upload"} is hidden until our team reviews it.`,
+      };
+    case "safety_media_cleared":
+      return {
+        title: "An upload was approved",
+        body:
+          input.data?.targetType === "message_attachment" ||
+          input.data?.targetType === "post_attachment"
+            ? `${input.data?.filename ?? "Your upload"} was approved and is visible again.`
+            : "Your image was approved. You can set it again now.",
+      };
+    case "safety_staff_alert":
+      return {
+        title: "Safety filter alert",
+        body:
+          input.data?.kind === "scanner_down"
+            ? "The upload scanner is down. New media is held until it's back."
+            : "Open the staff panel to review it.",
       };
     case "scheduled_sent":
       return null;

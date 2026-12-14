@@ -1,6 +1,11 @@
 import { isStaffToggleableSpaceFlag, spaceFlags } from "@mutualzz/bitfield";
 import { invalidateCache, setCache } from "@mutualzz/cache";
-import { db, spacesTable, staffActionsTable } from "@mutualzz/database";
+import {
+  db,
+  spaceDiscoveryApplicationsTable,
+  spacesTable,
+  staffActionsTable,
+} from "@mutualzz/database";
 import type {
   APISpace,
   APIStaffAction,
@@ -36,7 +41,7 @@ import {
   STAFF_SPACE_ACTIONS_PAGE_SIZE,
   STAFF_SPACES_PAGE_SIZE,
 } from "@mutualzz/validators";
-import { and, desc, eq, ilike, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, lt, or, sql } from "drizzle-orm";
 import type { WebSocket } from "../util/WebSocket";
 import { scheduleVoiceRecheck } from "../voice/VoiceRecheck";
 import { ackInvalidStaffRequest, runAsStaff } from "./StaffRequest";
@@ -50,6 +55,7 @@ const staffSpaceColumns = {
   description: true,
   ownerId: true,
   flags: true,
+  nsfw: true,
   vanityCode: true,
   memberCount: true,
   createdAt: true,
@@ -226,6 +232,70 @@ export async function onStaffSpaceActionList(
   });
 }
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+const syncDiscoveryApplication = async (
+  transaction: Transaction,
+  space: typeof spacesTable.$inferSelect,
+  enabled: boolean,
+  actorId: string,
+) => {
+  const review = {
+    staffResponse: null,
+    reviewedById: BigInt(actorId),
+    reviewedAt: new Date(),
+  };
+
+  if (!enabled) {
+    await transaction
+      .update(spaceDiscoveryApplicationsTable)
+      .set({ status: "delisted", ...review })
+      .where(
+        and(
+          eq(spaceDiscoveryApplicationsTable.spaceId, space.id),
+          eq(spaceDiscoveryApplicationsTable.status, "approved"),
+        ),
+      );
+    return;
+  }
+
+  const [open] = await transaction
+    .select({
+      id: spaceDiscoveryApplicationsTable.id,
+      status: spaceDiscoveryApplicationsTable.status,
+    })
+    .from(spaceDiscoveryApplicationsTable)
+    .where(
+      and(
+        eq(spaceDiscoveryApplicationsTable.spaceId, space.id),
+        inArray(spaceDiscoveryApplicationsTable.status, [
+          "pending",
+          "approved",
+        ]),
+      ),
+    )
+    .limit(1);
+
+  if (open?.status === "approved") return;
+
+  if (open) {
+    await transaction
+      .update(spaceDiscoveryApplicationsTable)
+      .set({ status: "approved", ...review })
+      .where(eq(spaceDiscoveryApplicationsTable.id, open.id));
+    return;
+  }
+
+  await transaction.insert(spaceDiscoveryApplicationsTable).values({
+    id: BigInt(Snowflake.generate()),
+    spaceId: space.id,
+    userId: space.ownerId,
+    pitch: "",
+    status: "approved",
+    ...review,
+  });
+};
+
 export async function applySpaceFlag(
   spaceId: string,
   flag: string,
@@ -249,6 +319,9 @@ export async function applySpaceFlag(
       .returning();
 
     if (!row) return null;
+
+    if (flag === "Discoverable")
+      await syncDiscoveryApplication(transaction, row, enabled, actorId);
 
     await transaction.insert(staffActionsTable).values({
       id: BigInt(Snowflake.generate()),
@@ -382,7 +455,13 @@ export async function onStaffSpaceDelete(
 
   await runAsStaff(this, nonce, async (actor) => {
     const space = await db.query.spacesTable.findFirst({
-      columns: { id: true, icon: true, name: true },
+      columns: {
+        id: true,
+        icon: true,
+        banner: true,
+        inviteBackground: true,
+        name: true,
+      },
       where: eq(spacesTable.id, BigInt(spaceId)),
     });
     if (!space)

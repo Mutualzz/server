@@ -1,4 +1,5 @@
 import { scanUploads, upload } from "@mutualzz/rest";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
 import SpaceBridgeController from "@mutualzz/rest/controllers/spaces/bridge.controller.ts";
 import SpaceBridgeInventoriesController from "@mutualzz/rest/controllers/spaces/bridgeInventories.controller.ts";
 import SpaceBridgeModerationController from "@mutualzz/rest/controllers/spaces/bridgeModeration.controller.ts";
@@ -10,6 +11,7 @@ import MembersController from "@mutualzz/rest/controllers/spaces/members.control
 import SpaceProfileController from "@mutualzz/rest/controllers/@me/spaceProfile.controller.ts";
 import RolesController from "@mutualzz/rest/controllers/spaces/roles.controllers.ts";
 import SpaceThemesController from "@mutualzz/rest/controllers/spaces/themes.controller.ts";
+import SpaceDiscoveryController from "@mutualzz/rest/controllers/spaces/discovery.controller.ts";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
 const router = createRouter();
@@ -19,13 +21,26 @@ router.post(
   createLimiter(60_000, 5),
   upload.single("icon"),
   scanUploads,
+  nsfwUploadCheck("space_icon"),
   SpacesController.create,
 );
 router.patch(
   "/:spaceId",
   createLimiter(60_000, 10),
-  upload.single("icon"),
+  upload.fields([
+    { name: "icon", maxCount: 1 },
+    { name: "banner", maxCount: 1 },
+    { name: "inviteBackground", maxCount: 1 },
+  ]),
   scanUploads,
+  nsfwUploadCheck(
+    {
+      icon: "space_icon",
+      banner: "space_banner",
+      inviteBackground: "space_invite_background",
+    },
+    "spaceId",
+  ),
   SpacesController.update,
 );
 router.delete("/:spaceId", createLimiter(60_000, 10), SpacesController.delete);
@@ -38,6 +53,22 @@ router.get(
   "/:spaceId/messages/search",
   createLimiter(60_000, 30),
   MessagesController.searchSpace,
+);
+
+router.get(
+  "/:spaceId/discovery",
+  createLimiter(60_000, 60),
+  SpaceDiscoveryController.get,
+);
+router.post(
+  "/:spaceId/discovery",
+  createLimiter(60_000, 5),
+  SpaceDiscoveryController.apply,
+);
+router.delete(
+  "/:spaceId/discovery",
+  createLimiter(60_000, 10),
+  SpaceDiscoveryController.withdraw,
 );
 
 router.get(
@@ -183,6 +214,7 @@ router.put(
   createLimiter(60_000, 15),
   upload.single("icon"),
   scanUploads,
+  nsfwUploadCheck("role_icon", "roleId"),
   RolesController.setIcon,
 );
 router.delete(
@@ -322,6 +354,7 @@ router.put(
   createLimiter(60_000, 20),
   upload.single("backgroundImage"),
   scanUploads,
+  nsfwUploadCheck("space_theme_background", "themeId"),
   SpaceThemesController.putBackground,
 );
 router.delete(

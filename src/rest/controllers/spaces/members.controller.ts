@@ -59,7 +59,7 @@ import {
 } from "@mutualzz/validators";
 import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import { permissionFlags } from "@mutualzz/bitfield";
+import { isSpaceDiscoverable, permissionFlags } from "@mutualzz/bitfield";
 import { isSpaceVanityCode } from "@mutualzz/util/vanityInvites";
 import dayjs from "dayjs";
 import { VoiceRemote } from "@mutualzz/gateway";
@@ -72,6 +72,7 @@ import {
   assertHierarchyCanAffectRole,
   getActorTopRolePosition,
 } from "@mutualzz/rest/util";
+import { canSeeNsfw, isNsfwSpace } from "@mutualzz/util/nsfw";
 
 function topPos(rows: { position: number }[]) {
   let t = -1;
@@ -302,11 +303,27 @@ export default class MembersController {
 
       assertSpaceNotInLockdown(space);
 
-      const { channelId, code } = validateMembersAddBody.parse(req.body);
-      const isVanityJoin = isSpaceVanityCode(space, code);
+      if (isNsfwSpace(space) && !(await canSeeNsfw(user.id)))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "This space is NSFW. Age verification is required to join",
+        );
+
+      const joinBody = validateMembersAddBody.parse(req.body);
+      const inviteBody = "discovery" in joinBody ? null : joinBody;
+
+      if (!inviteBody && !isSpaceDiscoverable(space.flags))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "This space can't be joined from Explore",
+        );
+
+      const isVanityJoin =
+        inviteBody !== null && isSpaceVanityCode(space, inviteBody.code);
 
       const newMember = await db.transaction(async (tx) => {
-        if (!isVanityJoin) {
+        if (inviteBody && !isVanityJoin) {
+          const { channelId, code } = inviteBody;
           const invite = await tx.query.invitesTable.findFirst({
             where: and(
               eq(invitesTable.code, code),
