@@ -41,6 +41,17 @@ services:
       SERVICES: bot
       DATABASE_POOL_SIZE: 5
 
+  scanner:
+    <<: *server
+    environment:
+      SERVICES: scanner
+      DATABASE_POOL_SIZE: 5
+      NSFW_MODEL_PATH: /models/nsfw-detector.onnx
+      NSFW_MODEL_SHA256: c76e1c20576d19ffea1cd89df695f6c760776fd69f9e2219b08e4669fa4f76dc
+      NSFW_DETECTOR_THREADS: 2
+    volumes:
+      - /opt/mutualzz/models:/models:ro
+
 networks:
   dokploy-network:
     external: true
