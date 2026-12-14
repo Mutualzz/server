@@ -187,7 +187,10 @@ export default class SpacesController {
                 permissionFlags.UseExternalStickers |
                 permissionFlags.EmbedLinks |
                 permissionFlags.AddReactions |
-                permissionFlags.ChangeNickname,
+                permissionFlags.ChangeNickname |
+                permissionFlags.CreatePublicThreads |
+                permissionFlags.CreatePrivateThreads |
+                permissionFlags.SendMessagesInThreads,
             })
             .returning()
             .then((res) => (res.length ? res[0] : null)),

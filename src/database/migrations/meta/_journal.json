@@ -1029,6 +1029,13 @@
       "when": 1797216388896,
       "tag": "0146_melted_yellow_claw",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1797277278481,
+      "tag": "0147_everyone_thread_permissions",
+      "breakpoints": true
     }
   ],
   "version": "7"

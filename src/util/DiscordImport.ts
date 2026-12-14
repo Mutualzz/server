@@ -442,7 +442,10 @@ async function createImportedSpace(
           permissionFlags.ReadMessageHistory |
           permissionFlags.AddReactions |
           permissionFlags.AttachFiles |
-          permissionFlags.EmbedLinks,
+          permissionFlags.EmbedLinks |
+          permissionFlags.CreatePublicThreads |
+          permissionFlags.CreatePrivateThreads |
+          permissionFlags.SendMessagesInThreads,
       })
       .returning()
       .then(firstRow),

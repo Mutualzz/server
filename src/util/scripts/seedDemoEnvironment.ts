@@ -335,7 +335,10 @@ async function seedSpace(hero: SeededUser, members: SeededUser[]) {
         permissionFlags.UseExternalStickers |
         permissionFlags.EmbedLinks |
         permissionFlags.AddReactions |
-        permissionFlags.ChangeNickname,
+        permissionFlags.ChangeNickname |
+        permissionFlags.CreatePublicThreads |
+        permissionFlags.CreatePrivateThreads |
+        permissionFlags.SendMessagesInThreads,
     });
 
     const allMembers = [hero, ...members.slice(0, 5)];
