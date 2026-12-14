@@ -18,7 +18,6 @@ import {
   HttpException,
   HttpStatusCode,
   type APIAttachment,
-  type APIMessageEmbed,
   type APIPost,
 } from "@mutualzz/types";
 import {
@@ -65,7 +64,18 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { isUnpublishedPost } from "@mutualzz/util/postVisibility";
+import { assertCanMarkNsfw, canSeeNsfw } from "@mutualzz/util/nsfw";
+import { screenEmbeds } from "@mutualzz/util/nsfwScan/linkPreviewCheck";
+import { holdMediaOfUnmarkedPost } from "@mutualzz/util/nsfwScan/postUnmark";
+import {
+  prepareUploadedMedia,
+  queueAttachmentScans,
+} from "@mutualzz/util/nsfwScan/scans";
+import {
+  assertPostNsfwVisible,
+  isUnpublishedPost,
+  nsfwPostFilter,
+} from "@mutualzz/util/postVisibility";
 import type { NextFunction, Request, Response } from "express";
 import sharp from "sharp";
 
@@ -120,8 +130,11 @@ export default class PostsController {
       const {
         content,
         scheduledFor,
+        nsfw = false,
         expressionIds = [],
       } = validatePostBodyPut.parse(req.body);
+
+      if (nsfw) await assertCanMarkNsfw(user.id);
 
       const uploadedFiles: Express.Multer.File[] = Array.isArray(req.files)
         ? req.files
@@ -191,30 +204,31 @@ export default class PostsController {
         }),
       );
 
-      // GIF uploads become gifv embeds so they work with the gif picker
-      const attachments = allUploaded.filter(
-        (a) => a.contentType !== "image/gif",
+      const { attachments, gifEmbeds } = prepareUploadedMedia(
+        allUploaded,
+        !nsfw,
       );
-      const gifEmbeds: APIMessageEmbed[] = allUploaded
-        .filter((a) => a.contentType === "image/gif")
-        .map((gif) => ({
-          type: "gifv",
-          url: gif.url,
-          media: gif.url,
-          image: gif.url,
-          title: gif.filename,
-        }));
 
       const sanitizedContent = content
         ? await sanitizeContent(content, null, user.id, false)
         : null;
 
-      const contentEmbeds = await buildEmbeds(sanitizedContent || "");
+      const contentEmbeds = await screenEmbeds(
+        await buildEmbeds(sanitizedContent || ""),
+        nsfw,
+      );
       const embeds = [...contentEmbeds, ...gifEmbeds];
 
       const validatedExpressionIds = [...new Set(expressionIds)].map((id) =>
         BigInt(id),
       );
+
+      await queueAttachmentScans({
+        targetType: "post_attachment",
+        targetId: postId.toString(),
+        uploaderId: user.id,
+        attachments,
+      });
 
       const newPost = await execNormalized<APIPost>(
         db
@@ -227,6 +241,7 @@ export default class PostsController {
             embeds,
             expressionIds: validatedExpressionIds,
             scheduledFor: scheduledForDate,
+            nsfw,
           })
           .returning()
           .then((r) => (r.length > 0 ? r[0] : null)),
@@ -328,6 +343,8 @@ export default class PostsController {
       )
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
+      await assertPostNsfwVisible(post, user.id);
+
       const [engaged] = await attachEngagementToPosts([post], user.id);
       const [hydrated] = await attachExpressionsToPosts([engaged]);
 
@@ -345,6 +362,7 @@ export default class PostsController {
 
       const friendIds = await getFriendIds(user.id);
       const authorIds = [BigInt(user.id), ...friendIds.map((id) => BigInt(id))];
+      const nsfwFilter = nsfwPostFilter(user.id, await canSeeNsfw(user.id));
       const blockedIds = await getBlockedUserIds(user.id);
 
       let posts: APIPost[];
@@ -357,6 +375,7 @@ export default class PostsController {
               inArray(postsTable.authorId, authorIds),
               lt(postsTable.id, BigInt(before)),
               publishedFilter(),
+              nsfwFilter,
             ),
             orderBy: desc(postsTable.createdAt),
             limit,
@@ -370,6 +389,7 @@ export default class PostsController {
               inArray(postsTable.authorId, authorIds),
               gte(postsTable.id, BigInt(after)),
               publishedFilter(),
+              nsfwFilter,
             ),
             orderBy: asc(postsTable.createdAt),
             limit,
@@ -382,6 +402,7 @@ export default class PostsController {
             where: and(
               inArray(postsTable.authorId, authorIds),
               publishedFilter(),
+              nsfwFilter,
             ),
             orderBy: desc(postsTable.createdAt),
             limit,
@@ -425,7 +446,16 @@ export default class PostsController {
           "You can only edit your own posts",
         );
 
-      const { content, scheduledFor } = validatePostBodyPatch.parse(req.body);
+      const { content, scheduledFor, nsfw } = validatePostBodyPatch.parse(
+        req.body,
+      );
+
+      if (nsfw && !post.nsfw) await assertCanMarkNsfw(user.id);
+      if (nsfw === false && post.nsfwDetected)
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "This post was marked NSFW by the safety filter or Mutualzz staff. Only staff can change that",
+        );
 
       const finalContent = content !== undefined ? content : post.content;
       const hasAttachments = (post.attachments?.length ?? 0) > 0;
@@ -443,6 +473,20 @@ export default class PostsController {
           : undefined;
 
       const wasScheduled = isUnpublishedPost(post);
+
+      const unmarkedMedia =
+        nsfw === false && post.nsfw
+          ? await holdMediaOfUnmarkedPost({
+              id: post.id,
+              authorId: String(post.authorId),
+              content:
+                sanitizedContent !== undefined
+                  ? sanitizedContent
+                  : post.content,
+              attachments: post.attachments,
+              embeds: post.embeds,
+            })
+          : null;
 
       const scheduledForUpdate: Date | null | undefined =
         scheduledFor !== undefined
@@ -466,6 +510,8 @@ export default class PostsController {
             ...(scheduledForUpdate !== undefined
               ? { scheduledFor: scheduledForUpdate }
               : {}),
+            ...(nsfw !== undefined ? { nsfw } : {}),
+            ...(unmarkedMedia ?? {}),
           })
           .where(eq(postsTable.id, BigInt(postId)))
           .returning()
@@ -594,6 +640,7 @@ export default class PostsController {
       const { page, limit } = postsForYouQuery.parse(req.query);
 
       const windowStart = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      const nsfwFilter = nsfwPostFilter(user.id, await canSeeNsfw(user.id));
 
       const [candidates, friendIds, blockedIds] = await Promise.all([
         db
@@ -606,7 +653,13 @@ export default class PostsController {
             shareCount: engagementCount(postSharesTable),
           })
           .from(postsTable)
-          .where(and(gte(postsTable.createdAt, windowStart), publishedFilter()))
+          .where(
+            and(
+              gte(postsTable.createdAt, windowStart),
+              publishedFilter(),
+              nsfwFilter,
+            ),
+          )
           .orderBy(desc(postsTable.createdAt))
           .limit(500),
         getFriendIds(user.id),
@@ -680,6 +733,7 @@ export default class PostsController {
 
       const savedPostIds = savedRows.map((row) => row.postId);
       const blockedIds = await getBlockedUserIds(user.id);
+      const nsfwFilter = nsfwPostFilter(user.id, await canSeeNsfw(user.id));
 
       if (savedPostIds.length === 0) {
         res.status(HttpStatusCode.Success).json([]);
@@ -696,6 +750,7 @@ export default class PostsController {
               inArray(postsTable.id, savedPostIds),
               lt(postsTable.id, BigInt(before)),
               publishedFilter(),
+              nsfwFilter,
             ),
             orderBy: desc(postsTable.createdAt),
             limit,
@@ -709,6 +764,7 @@ export default class PostsController {
               inArray(postsTable.id, savedPostIds),
               gte(postsTable.id, BigInt(after)),
               publishedFilter(),
+              nsfwFilter,
             ),
             orderBy: asc(postsTable.createdAt),
             limit,
@@ -718,7 +774,11 @@ export default class PostsController {
         posts = await execNormalizedMany<APIPost>(
           db.query.postsTable.findMany({
             with: { author: { columns: publicUserColumns } },
-            where: and(inArray(postsTable.id, savedPostIds), publishedFilter()),
+            where: and(
+              inArray(postsTable.id, savedPostIds),
+              publishedFilter(),
+              nsfwFilter,
+            ),
             orderBy: desc(postsTable.createdAt),
             limit,
           }),

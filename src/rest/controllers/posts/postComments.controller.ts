@@ -35,8 +35,20 @@ import {
   validatePostParams,
 } from "@mutualzz/validators";
 import { and, asc, desc, eq, gte, lt } from "drizzle-orm";
-import { assertPostPublished } from "@mutualzz/util/postVisibility";
+import {
+  assertPostNsfwVisible,
+  assertPostPublished,
+} from "@mutualzz/util/postVisibility";
+import { screenEmbeds } from "@mutualzz/util/nsfwScan/linkPreviewCheck";
 import type { NextFunction, Request, Response } from "express";
+
+const isPostNsfw = async (postId: string) => {
+  const post = await db.query.postsTable.findFirst({
+    columns: { nsfw: true },
+    where: eq(postsTable.id, BigInt(postId)),
+  });
+  return Boolean(post?.nsfw);
+};
 
 export default class PostCommentsController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -57,7 +69,12 @@ export default class PostCommentsController {
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
       assertPostPublished(post, user.id);
-      await assertNotBlocked(user.id, post.authorId.toString(), "Post not found");
+      await assertPostNsfwVisible(post, user.id);
+      await assertNotBlocked(
+        user.id,
+        post.authorId.toString(),
+        "Post not found",
+      );
 
       const {
         content,
@@ -79,10 +96,7 @@ export default class PostCommentsController {
           }),
         );
 
-        if (
-          !repliedToComment ||
-          repliedToComment.postId.toString() !== postId
-        )
+        if (!repliedToComment || repliedToComment.postId.toString() !== postId)
           throw new HttpException(
             HttpStatusCode.BadRequest,
             "Comment being replied to could not be found",
@@ -99,7 +113,10 @@ export default class PostCommentsController {
         ? await sanitizeContent(content, null, user.id, false)
         : "";
 
-      const embeds = await buildEmbeds(sanitizedContent);
+      const embeds = await screenEmbeds(
+        await buildEmbeds(sanitizedContent),
+        Boolean(post.nsfw),
+      );
 
       const commentId = BigInt(Snowflake.generate());
 
@@ -112,9 +129,7 @@ export default class PostCommentsController {
             authorId: BigInt(user.id),
             content: sanitizedContent,
             embeds,
-            expressionIds: [...new Set(expressionIds)].map((id) =>
-              BigInt(id),
-            ),
+            expressionIds: [...new Set(expressionIds)].map((id) => BigInt(id)),
             repliedToId: resolvedRepliedToId,
           })
           .returning()
@@ -183,6 +198,7 @@ export default class PostCommentsController {
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
       assertPostPublished(post, user.id);
+      await assertPostNsfwVisible(post, user.id);
 
       if (
         BigInt(post.authorId) !== BigInt(user.id) &&
@@ -290,7 +306,10 @@ export default class PostCommentsController {
           .update(postCommentsTable)
           .set({
             content: sanitizedContent,
-            embeds: await buildEmbeds(sanitizedContent || ""),
+            embeds: await screenEmbeds(
+              await buildEmbeds(sanitizedContent || ""),
+              await isPostNsfw(postId),
+            ),
             edited: true,
           })
           .where(eq(postCommentsTable.id, BigInt(commentId)))

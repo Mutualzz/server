@@ -9,6 +9,7 @@ import {
   ChannelType,
   GatewayCloseCodes,
   RelationshipType,
+  THREAD_CHANNEL_TYPES,
 } from "@mutualzz/types";
 import {
   ensureEventStream,
@@ -16,13 +17,15 @@ import {
   requireSpacePermissions,
   subscribeEvent,
 } from "@mutualzz/util";
-import { and, eq } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import { logger } from "./Logger";
 import { Send, SessionRuntime, type WebSocket } from "./util";
 import {
+  canSocketReadChannel,
   canSocketViewChannel,
   clearChannelVisibility,
 } from "./util/ChannelVisibility";
+import { canSeeNsfw, stripNsfwMessagesFor } from "@mutualzz/util/nsfw";
 import { restrictChannelEvent, syncChannelsAfter } from "./util/HiddenChannels";
 import {
   recheckMemberList,
@@ -81,7 +84,10 @@ export async function setupListener(this: WebSocket) {
       .from(spaceMembersTable)
       .leftJoin(
         channelsTable,
-        eq(channelsTable.spaceId, spaceMembersTable.spaceId),
+        and(
+          eq(channelsTable.spaceId, spaceMembersTable.spaceId),
+          notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
+        ),
       )
       .where(eq(spaceMembersTable.userId, userId));
 
@@ -125,6 +131,14 @@ export async function setupListener(this: WebSocket) {
   }
 }
 
+function eventTargetChannelId(opts: EventOpts, routeChannelId: string) {
+  const data = opts.data;
+  const targetId = opts.event.startsWith("Channel")
+    ? data?.id
+    : (data?.channelId ?? data?.channel_id);
+  return targetId ? String(targetId) : routeChannelId;
+}
+
 function isChannelMetadataEvent(opts: EventOpts) {
   if (opts.event === "ChannelDelete") return true;
   return opts.event === "ChannelUpdate" && !opts.data?.lastMessage;
@@ -143,10 +157,12 @@ function listenToSpaceChannel(
   listen(socket, channelId, async (opts) => {
     const isSubscribed = () =>
       !!socket.spaceChannels?.get(spaceId)?.has(channelId);
+    const targetChannelId = eventTargetChannelId(opts, channelId);
+    const isThreadEvent = targetChannelId !== channelId;
     const isAllowed =
       isSubscribed() &&
-      (isChannelMetadataEvent(opts) ||
-        (await canSocketViewChannel(socket, spaceId, channelId))) &&
+      ((!isThreadEvent && isChannelMetadataEvent(opts)) ||
+        (await canSocketReadChannel(socket, spaceId, targetChannelId))) &&
       isSubscribed();
 
     if (isAllowed) await consume.call(socket, opts);
@@ -342,6 +358,15 @@ export async function consume(this: WebSocket, opts: EventOpts) {
 
       break;
     }
+    case "ThreadMembersUpdate": {
+      const changedUserIds = [
+        ...(data?.addedUserIds ?? []),
+        ...(data?.removedUserIds ?? []),
+      ].map(String);
+      if (this.userId && changedUserIds.includes(this.userId))
+        clearChannelVisibility(this);
+      break;
+    }
     case "RoleUpdate":
     case "RoleDelete": {
       clearChannelVisibility(this);
@@ -395,11 +420,40 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       : await restrictChannelEvent(this, event, data);
     const isDropped = data != null && outgoing == null;
 
+    const hidesNsfwPost =
+      !isDropped &&
+      !!this.userId &&
+      (event === "PostCreate" || event === "PostUpdate") &&
+      outgoing?.nsfw === true &&
+      String(outgoing.authorId) !== this.userId &&
+      !(await canSeeNsfw(this.userId));
+
+    if (hidesNsfwPost) {
+      if (event === "PostUpdate")
+        await Send(this, {
+          op: "Dispatch",
+          t: "PostDelete",
+          d: { id: outgoing.id },
+          s: SessionRuntime.nextSequence(this.sessionId, this),
+        });
+      return;
+    }
+
+    const visibleOutgoing =
+      !isDropped &&
+      this.userId &&
+      (event === "MessageCreate" ||
+        event === "MessageUpdate" ||
+        event === "PostCreate" ||
+        event === "PostUpdate")
+        ? (await stripNsfwMessagesFor([outgoing], this.userId))[0]
+        : outgoing;
+
     if (!isDropped)
       await Send(this, {
         op: "Dispatch",
         t: event,
-        d: outgoing,
+        d: visibleOutgoing,
         s: SessionRuntime.nextSequence(this.sessionId, this),
       });
     syncChannelsAfter(this, event, data);

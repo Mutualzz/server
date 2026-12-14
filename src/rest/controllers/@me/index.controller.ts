@@ -22,6 +22,7 @@ import {
   execNormalized,
   fireAndForgetAll,
   generateHash,
+  getAuthToken,
   genRandColor,
   postmark,
   redis,
@@ -348,6 +349,19 @@ export default class MeController {
       const { user } = req;
 
       const parsed = validateMeSettingsUpdate.parse(req.body);
+
+      if (parsed.nsfwEnabled === true) {
+        const verification = await db.query.usersTable.findFirst({
+          columns: { ageVerifiedAt: true },
+          where: eq(usersTable.id, BigInt(user.id)),
+        });
+        if (!verification?.ageVerifiedAt)
+          throw new HttpException(
+            HttpStatusCode.Forbidden,
+            "Age verification is required to enable NSFW content",
+          );
+      }
+
       const flatPatch = flattenSettingsPatch(parsed);
       const { spacePositions, ...patchWithoutSpaceOrder } = flatPatch;
 
@@ -1148,7 +1162,7 @@ export default class MeController {
   static async getSessions(req: Request, res: Response, next: NextFunction) {
     try {
       const { user } = req;
-      const token = req.headers.authorization?.split(" ")[1] ?? null;
+      const token = getAuthToken(req.headers.authorization);
       const sessions = await listSessions(user.id);
 
       const sanitized: APIMeSession[] = sessions
@@ -1195,7 +1209,7 @@ export default class MeController {
   ) {
     try {
       const { user } = req;
-      const token = req.headers.authorization?.split(" ")[1];
+      const token = getAuthToken(req.headers.authorization);
 
       if (!token) {
         throw new HttpException(

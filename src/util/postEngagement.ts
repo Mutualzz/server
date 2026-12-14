@@ -8,6 +8,7 @@ import {
 import type { APIPost } from "@mutualzz/types";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { resolveExpressions } from "./Helpers";
+import { stripNsfwMessagesFor } from "./nsfw";
 
 const toCountMap = (rows: { postId: bigint; count: number }[]) =>
   new Map(rows.map((row) => [row.postId.toString(), Number(row.count)]));
@@ -93,7 +94,7 @@ export const attachEngagementToPosts = async (
   const savedSet = toIdSet(viewerSaves);
   const sharedSet = toIdSet(viewerShares);
 
-  return posts.map((post) => {
+  const engaged = posts.map((post) => {
     const id = post.id.toString();
 
     return {
@@ -107,6 +108,8 @@ export const attachEngagementToPosts = async (
       shared: sharedSet.has(id),
     };
   });
+
+  return stripNsfwMessagesFor(engaged, viewerUserId);
 };
 
 export const attachExpressionsToPosts = async (

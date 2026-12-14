@@ -22,6 +22,7 @@ import {
 } from "../Helpers.ts";
 import { resolveSpacePermissions } from "../permissions/space.ts";
 import { isSpaceInLockdown } from "../spaceLockdown.ts";
+import { filterNsfwViewers, isNsfwChannel } from "../nsfw.ts";
 
 interface RecipientChannel {
   id: string;
@@ -45,8 +46,12 @@ const filterSpaceRecipients = async (channelId: string, userIds: string[]) => {
   const space = await getSpace(channel.spaceId);
   if (!space || isSpaceInLockdown(space)) return [];
 
+  const viewerIds = isNsfwChannel(channel, space)
+    ? await filterNsfwViewers(userIds)
+    : userIds;
+
   const spaceId = BigInt(space.id);
-  const ids = bigintArray(userIds);
+  const ids = bigintArray(viewerIds);
 
   const [
     memberRows,
@@ -93,7 +98,7 @@ const filterSpaceRecipients = async (channelId: string, userIds: string[]) => {
     rolesByUser.set(userId, roles);
   }
 
-  return userIds.filter((userId) => {
+  return viewerIds.filter((userId) => {
     if (userId === String(space.ownerId)) return true;
     if (!memberIds.has(userId)) return false;
 

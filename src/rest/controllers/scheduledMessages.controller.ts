@@ -1,7 +1,9 @@
 import { db, scheduledMessagesTable } from "@mutualzz/database";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { Snowflake } from "@mutualzz/util";
+import { assertNsfwMediaAllowed } from "@mutualzz/util/nsfw";
 import {
+  readAttachmentNsfw,
   readAttachmentSpoilers,
   uploadMessageAttachments,
 } from "@mutualzz/util/messages/attachments";
@@ -33,6 +35,7 @@ export default class ScheduledMessagesController {
         codedLinks = [],
         scheduledFor,
         attachmentSpoilers: validatedAttachmentSpoilers = [],
+        attachmentNsfw: validatedAttachmentNsfw = [],
       } = validateScheduledMessageBodyPut.parse(req.body);
 
       const files: Express.Multer.File[] = Array.isArray(req.files)
@@ -54,6 +57,12 @@ export default class ScheduledMessagesController {
 
       await assertCanScheduleIn(user, channelId, files.length > 0);
 
+      const nsfwFlags = readAttachmentNsfw(
+        req.body,
+        validatedAttachmentNsfw,
+      ).slice(0, files.length);
+      if (nsfwFlags.some(Boolean)) await assertNsfwMediaAllowed(channelId);
+
       const [{ total }] = await db
         .select({ total: count() })
         .from(scheduledMessagesTable)
@@ -73,6 +82,7 @@ export default class ScheduledMessagesController {
               id.toString(),
               files,
               readAttachmentSpoilers(req.body, validatedAttachmentSpoilers),
+              nsfwFlags,
             )
           : [];
 

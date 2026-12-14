@@ -1,5 +1,6 @@
 import {
   bigint,
+  boolean,
   index,
   jsonb,
   pgTable,
@@ -33,6 +34,9 @@ export const postsTable = pgTable(
       .$onUpdate(() => new Date()),
 
     scheduledFor: timestamp({ withTimezone: true, mode: "date" }),
+
+    nsfw: boolean().notNull().default(false),
+    nsfwDetected: boolean().notNull().default(false),
   },
   (table) => [
     index("post_author_id_idx").on(table.authorId),

@@ -1,10 +1,18 @@
 import { deleteCache } from "@mutualzz/cache";
 import { db, postLikesTable, postsTable } from "@mutualzz/database";
 import { HttpException, HttpStatusCode, type APIPost } from "@mutualzz/types";
-import { emitEvent, execNormalized, fireAndForgetAll, assertNotBlocked } from "@mutualzz/util";
+import {
+  emitEvent,
+  execNormalized,
+  fireAndForgetAll,
+  assertNotBlocked,
+} from "@mutualzz/util";
 import { validatePostParams } from "@mutualzz/validators";
 import { and, eq } from "drizzle-orm";
-import { assertPostPublished } from "@mutualzz/util/postVisibility";
+import {
+  assertPostNsfwVisible,
+  assertPostPublished,
+} from "@mutualzz/util/postVisibility";
 import type { NextFunction, Request, Response } from "express";
 
 export default class PostLikesController {
@@ -24,7 +32,12 @@ export default class PostLikesController {
         throw new HttpException(HttpStatusCode.NotFound, "Post not found");
 
       assertPostPublished(post, user.id);
-      await assertNotBlocked(user.id, post.authorId.toString(), "Post not found");
+      await assertPostNsfwVisible(post, user.id);
+      await assertNotBlocked(
+        user.id,
+        post.authorId.toString(),
+        "Post not found",
+      );
 
       await db
         .insert(postLikesTable)

@@ -12,6 +12,7 @@ export const SERVICE_NAMES = [
   "bridge",
   "cdn",
   "bot",
+  "scanner",
 ] as const;
 export type ServiceName = (typeof SERVICE_NAMES)[number];
 
@@ -122,7 +123,12 @@ const answer = async (
   await redis.publish(replyTo, JSON.stringify(reply, JSONReplacer));
 };
 
-const call = async (channel: string, name: string, args: unknown[]) => {
+const call = async (
+  channel: string,
+  name: string,
+  args: unknown[],
+  timeoutMs = CALL_TIMEOUT_MS,
+) => {
   const id = randomUUID();
   const request: RemoteRequest = {
     id,
@@ -137,7 +143,7 @@ const call = async (channel: string, name: string, args: unknown[]) => {
   const result = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       settle({ id, error: `${channel} did not answer ${name}` });
-    }, CALL_TIMEOUT_MS);
+    }, timeoutMs);
     pendingCalls.set(id, { resolve, reject, timer });
   });
   result.catch(() => null);
@@ -159,16 +165,21 @@ export function remote<Args extends unknown[], Result>(
   service: ServiceName,
   name: string,
   implementation: (...args: Args) => Result | Promise<Result>,
-  options: { fallback?: (...args: Args) => Result } = {},
+  options: { fallback?: (...args: Args) => Result; timeoutMs?: number } = {},
 ): (...args: Args) => Promise<Result> {
-  const { fallback } = options;
+  const { fallback, timeoutMs } = options;
   remoteFunctions.set(name, implementation as RemoteFunction);
 
   return async (...args: Args) => {
     if (hostsService(service)) return implementation(...args);
 
     try {
-      return (await call(requestChannel(service), name, args)) as Result;
+      return (await call(
+        requestChannel(service),
+        name,
+        args,
+        timeoutMs,
+      )) as Result;
     } catch (error) {
       if (!fallback) throw error;
       logger.warn(`Using the fallback for ${name}: ${error}`);

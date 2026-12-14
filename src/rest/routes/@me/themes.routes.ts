@@ -1,4 +1,5 @@
 import MeThemesController from "@mutualzz/rest/controllers/@me/themes.controller.ts";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
 import { scanUploads, upload } from "@mutualzz/rest";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
@@ -31,6 +32,7 @@ router.post(
   createLimiter(60_000, 10),
   upload.single("backgroundImage"),
   scanUploads,
+  nsfwUploadCheck("theme_background"),
   MeThemesController.previewBackground,
 );
 router.patch("/:themeId", createLimiter(60_000, 30), MeThemesController.update);
@@ -39,6 +41,7 @@ router.put(
   createLimiter(60_000, 20),
   upload.single("backgroundImage"),
   scanUploads,
+  nsfwUploadCheck("theme_background", "themeId"),
   MeThemesController.putBackground,
 );
 router.delete(

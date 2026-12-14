@@ -1,4 +1,5 @@
 import MeCosmeticsController from "@mutualzz/rest/controllers/@me/cosmetics.controller.ts";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
 import { scanUploads, upload } from "@mutualzz/rest";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
@@ -11,6 +12,7 @@ router.post(
   createLimiter(60_000, 20),
   upload.single("file"),
   scanUploads,
+  nsfwUploadCheck("cosmetic_asset"),
   MeCosmeticsController.uploadAsset,
 );
 router.put("/equipped", createLimiter(60_000, 30), MeCosmeticsController.equip);

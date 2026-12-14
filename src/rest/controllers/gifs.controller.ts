@@ -56,6 +56,8 @@ function mapGif(gif: any) {
   };
 }
 
+const CONTENT_FILTER = "medium";
+
 async function klipyFetch(path: string, params: Record<string, any> = {}) {
   const url = new URL(`${BASE_URL}${path}`);
   for (const [k, v] of Object.entries(params)) {
@@ -78,7 +80,7 @@ export default class GifsController {
         })
         .parse(req.query);
 
-      const cacheKey = `${q}:${nextParam ?? 1}`;
+      const cacheKey = `${CONTENT_FILTER}:${q}:${nextParam ?? 1}`;
       const cached = await getCache("gifSearch", cacheKey);
       if (cached) return res.status(HttpStatusCode.Success).json(cached);
 
@@ -86,6 +88,7 @@ export default class GifsController {
         q,
         per_page: LIMIT,
         page: nextParam ?? 1,
+        content_filter: CONTENT_FILTER,
       });
 
       const items = data.data?.data ?? [];
@@ -106,7 +109,8 @@ export default class GifsController {
 
   static async tags(_: Request, res: Response, next: NextFunction) {
     try {
-      const cached = await getCache("gifTags", "tags");
+      const tagsCacheKey = `tags:${CONTENT_FILTER}`;
+      const cached = await getCache("gifTags", tagsCacheKey);
       if (cached) return res.status(HttpStatusCode.Success).json(cached);
 
       const tags: { name: string; preview?: string }[] = [];
@@ -115,6 +119,7 @@ export default class GifsController {
           q: tag,
           per_page: 1,
           page: 1,
+          content_filter: CONTENT_FILTER,
         }).catch(() => null);
 
         const file = data?.data?.data?.[0]?.file;
@@ -126,7 +131,7 @@ export default class GifsController {
 
       const result = { tags };
       if (tags.every((tag) => tag.preview))
-        await setCache("gifTags", "tags", result);
+        await setCache("gifTags", tagsCacheKey, result);
       return res.status(HttpStatusCode.Success).json(result);
     } catch (err) {
       next(err);

@@ -1,4 +1,6 @@
 import { scanUploads, upload } from "@mutualzz/rest";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
+import AgeVerificationController from "@mutualzz/rest/controllers/@me/ageVerification.controller";
 import MeController from "@mutualzz/rest/controllers/@me/index.controller";
 import UploadQuotaController from "@mutualzz/rest/controllers/@me/uploadQuota.controller";
 import { createLimiter, createRouter } from "@mutualzz/util";
@@ -16,12 +18,23 @@ router.patch(
   createLimiter(60_000, 5),
   upload.single("avatar"),
   scanUploads,
+  nsfwUploadCheck("user_avatar"),
   MeController.update,
 );
 router.patch(
   "/settings",
   createLimiter(60_000, 60),
   MeController.updateSettings,
+);
+router.post(
+  "/age-verification",
+  createLimiter(60_000, 10),
+  AgeVerificationController.start,
+);
+router.post(
+  "/age-verification/check",
+  createLimiter(60_000, 10),
+  AgeVerificationController.check,
 );
 router.post(
   "/verify-email",

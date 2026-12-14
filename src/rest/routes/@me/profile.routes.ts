@@ -1,4 +1,5 @@
 import { upload, scanUploads } from "@mutualzz/rest";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
 import ProfileController from "@mutualzz/rest/controllers/@me/profile.controller.ts";
 import SpaceProfileController from "@mutualzz/rest/controllers/@me/spaceProfile.controller.ts";
 import { createLimiter, createRouter } from "@mutualzz/util";
@@ -42,6 +43,7 @@ router.post(
   createLimiter(60_000, 20),
   upload.single("file"),
   scanUploads,
+  nsfwUploadCheck("profile_asset"),
   ProfileController.uploadAsset,
 );
 router.get(

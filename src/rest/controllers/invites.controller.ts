@@ -50,6 +50,7 @@ import {
 import dayjs from "dayjs";
 import { and, count, eq, gt, gte, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import { hideNsfwSpacePreview } from "@mutualzz/util/nsfw";
 
 const anonymousUserColumns = {
   id: true,
@@ -234,6 +235,7 @@ export default class InvitesController {
           throw new HttpException(HttpStatusCode.NotFound, "Invite not found");
 
         if (!viewer) vanityInvite.channel = null;
+        await hideNsfwSpacePreview(vanityInvite.space, viewerId);
 
         return res.status(HttpStatusCode.Success).json(vanityInvite);
       }
@@ -249,6 +251,7 @@ export default class InvitesController {
       }
 
       if (!viewer) invite.channel = null;
+      await hideNsfwSpacePreview(invite.space, viewerId);
 
       return res.status(HttpStatusCode.Success).json(invite);
     } catch (err) {

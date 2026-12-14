@@ -15,10 +15,12 @@ export const uploadMessageAttachments = (
   folderId: string,
   files: Express.Multer.File[],
   spoilers: boolean[],
+  nsfwFlags: boolean[] = [],
 ): Promise<APIAttachment[]> =>
   Promise.all(
     files.map(async (file, index) => {
       const spoiler = spoilers[index] ?? false;
+      const nsfw = nsfwFlags[index] ?? false;
       const attachmentId = Snowflake.generate();
       const originalName =
         typeof file.originalname === "string" ? file.originalname.trim() : "";
@@ -63,20 +65,30 @@ export const uploadMessageAttachments = (
         width,
         height,
         spoiler,
+        ...(nsfw ? { nsfw } : {}),
       } satisfies APIAttachment;
     }),
   );
 
-export const readAttachmentSpoilers = (
+const readAttachmentFlags = (
   body: unknown,
-  validatedSpoilers: boolean[],
+  fieldName: string,
+  validatedFlags: boolean[],
 ) => {
-  if (validatedSpoilers.length > 0) return validatedSpoilers;
+  if (validatedFlags.length > 0) return validatedFlags;
 
   const rawBody = body as Record<string, unknown>;
-  const raw = rawBody["attachmentSpoilers[]"] ?? rawBody.attachmentSpoilers;
+  const raw = rawBody[`${fieldName}[]`] ?? rawBody[fieldName];
   if (raw == null) return [];
 
   const values = Array.isArray(raw) ? raw : [raw];
   return values.map((value) => value === true || value === "true");
 };
+
+export const readAttachmentSpoilers = (
+  body: unknown,
+  validatedSpoilers: boolean[],
+) => readAttachmentFlags(body, "attachmentSpoilers", validatedSpoilers);
+
+export const readAttachmentNsfw = (body: unknown, validatedNsfw: boolean[]) =>
+  readAttachmentFlags(body, "attachmentNsfw", validatedNsfw);

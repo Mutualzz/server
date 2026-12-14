@@ -1,3 +1,4 @@
+import { recordThreadMessageDeleted } from "@mutualzz/util/threads";
 import {
   deleteCache,
   getCache,
@@ -11,6 +12,7 @@ import {
   ChannelType,
   HttpException,
   HttpStatusCode,
+  isThreadChannelType,
   MessageType,
   ReadStateType,
   NotificationLevel,
@@ -64,7 +66,10 @@ import {
 } from "@mutualzz/bitfield";
 import { createMessage } from "@mutualzz/util/messages/createMessage";
 import { findMessagePage } from "@mutualzz/util/messages/messagePage";
-import { readAttachmentSpoilers } from "@mutualzz/util/messages/attachments";
+import {
+  readAttachmentNsfw,
+  readAttachmentSpoilers,
+} from "@mutualzz/util/messages/attachments";
 import {
   buildMessageSearchWhere,
   combineMessageSearchWhere,
@@ -73,6 +78,12 @@ import {
 } from "../../util/messageSearch";
 import { readStatesTable } from "@mutualzz/database/schemas/ReadState";
 import { z } from "zod";
+import {
+  canSeeNsfw,
+  isNsfwChannel,
+  isNsfwChannelId,
+} from "@mutualzz/util/nsfw";
+import { screenEmbeds } from "@mutualzz/util/nsfwScan/linkPreviewCheck";
 
 const SPACE_SEARCH_LIMIT = 50;
 const messageSearchQuerySchema = z.string().trim().min(1).max(200);
@@ -92,8 +103,11 @@ export default class MessagesController {
     try {
       const { channelId } = validateMessageParamsPut.parse(req.params);
 
-      const { attachmentSpoilers: validatedAttachmentSpoilers = [], ...body } =
-        validateMessageBodyPut.parse(req.body);
+      const {
+        attachmentSpoilers: validatedAttachmentSpoilers = [],
+        attachmentNsfw: validatedAttachmentNsfw = [],
+        ...body
+      } = validateMessageBodyPut.parse(req.body);
 
       const spoilers = readAttachmentSpoilers(
         req.body,
@@ -104,12 +118,18 @@ export default class MessagesController {
         ? req.files
         : [];
 
+      const nsfwFlags = readAttachmentNsfw(
+        req.body,
+        validatedAttachmentNsfw,
+      ).slice(0, files.length);
+
       const { message, created } = await createMessage({
         ...body,
         author: req.user,
         channelId,
         files,
         spoilers,
+        nsfwFlags,
       });
 
       res
@@ -245,7 +265,10 @@ export default class MessagesController {
             content: sanitizedContent || null,
             embeds: [
               ...(effectiveCanEmbed
-                ? await buildEmbeds(sanitizedContent || "")
+                ? await screenEmbeds(
+                    await buildEmbeds(sanitizedContent || ""),
+                    await isNsfwChannelId(channel.id),
+                  )
                 : []),
               ...preservedEmbeds,
             ],
@@ -466,6 +489,14 @@ export default class MessagesController {
       res.status(HttpStatusCode.Success).json(message);
 
       fireAndForgetAll([
+        ...(isThreadChannelType(channel.type)
+          ? [
+              {
+                label: "thread:messageDeleted",
+                run: () => recordThreadMessageDeleted(String(channel.id)),
+              },
+            ]
+          : []),
         {
           label: "event:MessageDelete",
           run: () =>
@@ -1171,6 +1202,7 @@ export default class MessagesController {
         );
       }
 
+      const canSeeNsfwContent = await canSeeNsfw(user.id);
       const visibleChannels = filterVisibleChannelsForUser(
         space,
         BigInt(user.id),
@@ -1178,6 +1210,8 @@ export default class MessagesController {
           String(role.id),
         ),
         permissionFlags.ViewChannel | permissionFlags.ReadMessageHistory,
+      ).filter(
+        (channel) => canSeeNsfwContent || !isNsfwChannel(channel, space),
       );
       const textChannels = visibleChannels.filter(
         (channel) => channel.type === ChannelType.Text,

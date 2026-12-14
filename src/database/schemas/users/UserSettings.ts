@@ -50,6 +50,8 @@ export const userSettingsTable = pgTable("user_settings", {
   shareActivity: boolean().notNull().default(true),
   shareRecentActivity: boolean().notNull().default(true),
 
+  nsfwEnabled: boolean().notNull().default(false),
+
   lastSeenChangelogId: bigint({ mode: "bigint" }),
   mentionsClearedBefore: bigint({ mode: "bigint" }),
 

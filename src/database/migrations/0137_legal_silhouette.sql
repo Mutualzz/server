@@ -1,0 +1,1 @@
+ALTER TABLE "posts" ADD COLUMN "nsfwDetected" boolean DEFAULT false NOT NULL;

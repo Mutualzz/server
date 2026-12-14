@@ -45,6 +45,10 @@ export const usersTable = pgTable(
 
     dateOfBirth: date().notNull(),
 
+    ageVerifiedAt: timestamp(),
+    ageVerificationProvider: text(),
+    ageVerificationRef: text(),
+
     hash: text().notNull(),
 
     discordId: bigint({ mode: "bigint" }),
@@ -86,8 +90,16 @@ export const toPublicUser = (user: APIPrivateUser) => {
     lastSeenAt,
     deletionScheduledAt,
     discordId,
+    ageVerifiedAt,
+    ageVerificationProvider,
+    ageVerificationRef,
     ...publicUser
-  } = user as APIPrivateUser & { deletionScheduledAt?: Date | null };
+  } = user as APIPrivateUser & {
+    deletionScheduledAt?: Date | null;
+    ageVerifiedAt?: Date | null;
+    ageVerificationProvider?: string | null;
+    ageVerificationRef?: string | null;
+  };
   return publicUser;
 };
 

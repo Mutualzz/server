@@ -64,6 +64,7 @@ async function shutdown(signal: string) {
     stopService("rest"),
     stopService("cdn"),
     stopService("bot"),
+    stopService("scanner"),
   ]);
   await withTimeout(settleBackgroundTasks(), BACKGROUND_TASK_WAIT_MS).catch(
     () => {
@@ -147,12 +148,51 @@ async function loadBot(): Promise<RunningService> {
   return { start: () => client.login(), stop: () => client.destroy() };
 }
 
+async function loadScanner(): Promise<RunningService> {
+  const { startSweeper } = await import("@mutualzz/gateway/util/Sweeper");
+  const { startNsfwDetector, stopNsfwDetector } =
+    await import("../util/nsfwScan/detector.ts");
+  const { NSFW_SCAN_SWEEP_EVERY_MS, processNsfwScans } =
+    await import("../util/nsfwScan/scans.ts");
+  const { SAFETY_PURGE_SWEEP_EVERY_MS, purgeExpiredSafetyFiles } =
+    await import("../util/nsfwScan/review.ts");
+  const { alertScannerDown } = await import("../util/nsfwScan/notices.ts");
+  await import("../util/nsfwScan/uploadCheck.ts");
+  let sweeper: NodeJS.Timeout | null = null;
+  let purgeSweeper: NodeJS.Timeout | null = null;
+
+  return {
+    start: async () => {
+      await startNsfwDetector().catch((error: unknown) => {
+        logger.error("NSFW detector unavailable, scans will wait", error);
+        alertScannerDown(`detector did not start: ${String(error)}`);
+      });
+      sweeper = startSweeper(
+        "NsfwScanSweeper",
+        NSFW_SCAN_SWEEP_EVERY_MS,
+        processNsfwScans,
+      );
+      purgeSweeper = startSweeper(
+        "SafetyFilePurgeSweeper",
+        SAFETY_PURGE_SWEEP_EVERY_MS,
+        purgeExpiredSafetyFiles,
+      );
+    },
+    stop: async () => {
+      if (sweeper) clearInterval(sweeper);
+      if (purgeSweeper) clearInterval(purgeSweeper);
+      await stopNsfwDetector();
+    },
+  };
+}
+
 const loaders = {
   rest: loadRest,
   gateway: loadGateway,
   bridge: loadBridge,
   cdn: loadCdn,
   bot: loadBot,
+  scanner: loadScanner,
 };
 
 async function main() {

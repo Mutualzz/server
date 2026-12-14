@@ -1,4 +1,5 @@
 import ApplicationsController from "@mutualzz/rest/controllers/applications.controller.ts";
+import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
 import { scanUploads, upload } from "@mutualzz/rest";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
@@ -22,6 +23,7 @@ router.put(
   createLimiter(60_000, 20),
   upload.single("icon"),
   scanUploads,
+  nsfwUploadCheck("application_icon", "applicationId"),
   ApplicationsController.putIcon,
 );
 router.delete(

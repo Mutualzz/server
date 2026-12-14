@@ -41,8 +41,18 @@ import {
   resolveUserIdentifier,
   Snowflake,
 } from "@mutualzz/util";
+import { isChannelNsfwLocked } from "@mutualzz/util/nsfw";
 import {
+  removeAttachmentByStaff,
+  removeEmbedByStaff,
+  setChannelNsfwByStaff,
+  setPostNsfwByStaff,
+  setSpaceNsfwByStaff,
+} from "@mutualzz/util/nsfwScan/staffActions";
+import {
+  validateStaffNsfwBody,
   validateStaffReportParams,
+  validateStaffReportRemoveMediaBody,
   validateStaffReportsQuery,
   validateStaffReportTakedownBody,
   validateStaffReportUpdateBody,
@@ -81,6 +91,15 @@ async function loadReport(reportId: string) {
   return report;
 }
 
+async function requireReport(reportId: string) {
+  const report = await db.query.reportsTable.findFirst({
+    where: eq(reportsTable.id, BigInt(reportId)),
+  });
+  if (!report)
+    throw new HttpException(HttpStatusCode.NotFound, "Report not found");
+  return report;
+}
+
 async function loadReportContent(
   targetType: APIReport["targetType"],
   targetId: bigint,
@@ -93,7 +112,13 @@ async function loadReportContent(
           with: {
             ...messageWith,
             channel: {
-              columns: { id: true, type: true, spaceId: true },
+              columns: {
+                id: true,
+                type: true,
+                spaceId: true,
+                nsfw: true,
+                flags: true,
+              },
             },
           },
         }),
@@ -135,6 +160,10 @@ async function loadReportContent(
       const isDirectMessage =
         channelType === ChannelType.DM || channelType === ChannelType.GroupDM;
 
+      const reportedChannel = reported.channel as
+        | { nsfw?: boolean; flags?: string | bigint }
+        | undefined;
+
       return {
         type: "message",
         data: {
@@ -142,6 +171,8 @@ async function loadReportContent(
           context: [...before.reverse(), reported, ...after],
           channelType,
           isDirectMessage,
+          channelNsfw: Boolean(reportedChannel?.nsfw),
+          channelNsfwLocked: isChannelNsfwLocked(reportedChannel?.flags),
         },
       };
     }
@@ -213,6 +244,7 @@ async function loadReportContent(
             ownerId: true,
             memberCount: true,
             flags: true,
+            nsfw: true,
             createdAt: true,
           },
           with: {
@@ -476,6 +508,92 @@ export default class StaffReportsController {
     }
   }
 
+  static async setNsfw(req: Request, res: Response, next: NextFunction) {
+    try {
+      const actor = requireStaff(req.user);
+      const { reportId } = validateStaffReportParams.parse(req.params);
+      const body = validateStaffNsfwBody.parse(req.body);
+      const report = await requireReport(reportId);
+      const change = {
+        nsfw: body.nsfw,
+        locked: body.locked,
+        actorId: actor.id,
+        reason: formatStaffReportActionReason(report, body.reason),
+      };
+
+      if (report.targetType === "post") {
+        await setPostNsfwByStaff(report.targetId.toString(), change);
+      } else if (report.targetType === "space") {
+        await setSpaceNsfwByStaff(report.targetId.toString(), change);
+      } else if (report.targetType === "message") {
+        const message = await db.query.messagesTable.findFirst({
+          where: eq(messagesTable.id, BigInt(report.targetId)),
+          columns: { channelId: true },
+        });
+        if (!message)
+          throw new HttpException(
+            HttpStatusCode.NotFound,
+            "This message was deleted or is no longer available",
+          );
+        await setChannelNsfwByStaff(message.channelId.toString(), change);
+      } else {
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Only posts, spaces and channels can be marked NSFW",
+        );
+      }
+
+      res
+        .status(HttpStatusCode.Success)
+        .json({ report: await loadReport(reportId) });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async removeMedia(req: Request, res: Response, next: NextFunction) {
+    try {
+      const actor = requireStaff(req.user);
+      const { reportId } = validateStaffReportParams.parse(req.params);
+      const body = validateStaffReportRemoveMediaBody.parse(req.body);
+      const report = await requireReport(reportId);
+
+      if (report.targetType !== "message" && report.targetType !== "post")
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Media can only be removed from messages and posts",
+        );
+
+      const target = {
+        kind: report.targetType,
+        id: BigInt(report.targetId),
+      };
+      const reason = formatStaffReportActionReason(report, body.reason);
+
+      if ("attachmentId" in body)
+        await removeAttachmentByStaff(
+          target,
+          body.attachmentId,
+          actor.id,
+          reason,
+        );
+      else
+        await removeEmbedByStaff(
+          target,
+          body.embedIndex,
+          body.embedUrl,
+          actor.id,
+          reason,
+        );
+
+      res
+        .status(HttpStatusCode.Success)
+        .json({ report: await loadReport(reportId) });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   static async takedown(req: Request, res: Response, next: NextFunction) {
     try {
       const actor = requireStaff(req.user);
@@ -630,7 +748,13 @@ export default class StaffReportsController {
       } else if (report.targetType === "space") {
         const space = await db.query.spacesTable.findFirst({
           where: eq(spacesTable.id, BigInt(report.targetId)),
-          columns: { id: true, icon: true, ownerId: true },
+          columns: {
+            id: true,
+            icon: true,
+            banner: true,
+            inviteBackground: true,
+            ownerId: true,
+          },
         });
 
         if (space) {
