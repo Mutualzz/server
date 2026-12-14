@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { permissionFlags } from "@mutualzz/bitfield";
 import { ChannelType } from "@mutualzz/types";
+import { PermissionFlagsBits } from "discord.js";
 import {
   type DiscordGuildChannel,
   discordForumRequiresTag,
@@ -50,6 +52,18 @@ describe("Discord import of forums", () => {
       (createPublicThreads | sendMessagesInThreads).toString(),
     );
     assert.equal(mapped, (1n << 31n) | (1n << 33n));
+  });
+
+  test("every Mutualzz permission comes from a Discord permission", () => {
+    const everyDiscordPermission = Object.values(PermissionFlagsBits).reduce(
+      (all, bit) => all | bit,
+      0n,
+    );
+    const mapped = mapDiscordPermissions(everyDiscordPermission.toString());
+    const missing = Object.entries(permissionFlags)
+      .filter(([, bit]) => (mapped & bit) !== bit)
+      .map(([name]) => name);
+    assert.deepEqual(missing, []);
   });
 
   test("reads the require tag flag, layout and sort order", () => {
