@@ -52,6 +52,16 @@ router.get(
   ProfileController.searchMusic,
 );
 router.get(
+  "/link-title",
+  createLimiter(60_000, 120),
+  ProfileController.getLinkTitle,
+);
+router.get(
+  "/music/artists/:artistId/tracks",
+  createLimiter(60_000, 30),
+  ProfileController.getMusicArtistTracks,
+);
+router.get(
   "/music/preview",
   createLimiter(60_000, 60),
   ProfileController.previewMusic,

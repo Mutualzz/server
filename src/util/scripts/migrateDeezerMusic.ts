@@ -16,12 +16,12 @@ import type {
 } from "@mutualzz/types";
 import { eq } from "drizzle-orm";
 import {
-  searchItunesTracks,
+  searchItunesRawTracks,
   toMusicSearchTrack,
   toProfileMusicFromItunesTrack,
 } from "../itunesMusic";
 
-type ItunesTrack = Awaited<ReturnType<typeof searchItunesTracks>>[number];
+type ItunesTrack = Awaited<ReturnType<typeof searchItunesRawTracks>>[number];
 
 interface LegacyTrackRef {
   source: string;
@@ -74,7 +74,7 @@ const findItunesMatch = async (
 ): Promise<ItunesTrack | null> => {
   if (matchCache.has(deezerId)) return matchCache.get(deezerId) ?? null;
   await sleep(ITUNES_DELAY_MS);
-  const results = await searchItunesTracks(
+  const results = await searchItunesRawTracks(
     `${title} ${artist}`.trim(),
     SEARCH_LIMIT,
   ).catch((error) => {

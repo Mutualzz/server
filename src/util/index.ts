@@ -1,4 +1,5 @@
 export * from "./itunesMusic";
+export * from "./spotifyOembed";
 export * from "./hydrateProfileMusicPreviews";
 export * from "./ClientIp";
 export * from "./Common";

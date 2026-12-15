@@ -11,6 +11,9 @@ import type {
   APIPrivateUser,
   APIProfileBlock,
   APIProfileMusic,
+  APIProfileLinkTitle,
+  APIProfileMusicArtistTracks,
+  APIProfileMusicSearchResult,
   APIProfileTheme,
   APIDisplayNameStyle,
   APIUserProfile,
@@ -27,6 +30,7 @@ import {
   markProfileAssetPending,
   ensureProfileImage,
   profileFontKey,
+  lookupItunesArtistTracks,
   lookupItunesTrack,
   emitEvent,
   emitUserUpdate,
@@ -38,9 +42,10 @@ import {
   s3Client,
   hydrateUserProfileMusicPreviews,
   resolveSearchTrackPreviewUrl,
+  fetchSpotifyTitle,
+  searchItunesArtists,
   searchItunesTracks,
   toProfileMusicFromItunesTrack,
-  toMusicSearchTrack,
   assertUserVisible,
   resolveTypingEmojis,
 } from "@mutualzz/util";
@@ -57,6 +62,8 @@ import {
   validateProfileAssetUpload,
   validateProfileGet,
   validateProfileMusicPreview,
+  validateProfileLinkTitle,
+  validateProfileMusicArtistTracks,
   validateProfileMusicSearch,
   validateProfileUpdate,
   validateProfileVersionDelete,
@@ -641,13 +648,42 @@ export default class ProfileController {
   static async searchMusic(req: Request, res: Response, next: NextFunction) {
     try {
       const { q, limit } = validateProfileMusicSearch.parse(req.query);
-      const searchLimit = Math.min(limit, 10);
 
-      const tracks = (await searchItunesTracks(q, searchLimit)).map(
-        toMusicSearchTrack,
-      );
+      const [tracks, artists] = await Promise.all([
+        searchItunesTracks(q, limit),
+        searchItunesArtists(q).catch(() => []),
+      ]);
 
-      return res.status(HttpStatusCode.Success).json({ tracks });
+      const result: APIProfileMusicSearchResult = { tracks, artists };
+      return res.status(HttpStatusCode.Success).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getLinkTitle(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { url } = validateProfileLinkTitle.parse(req.query);
+      const result: APIProfileLinkTitle = {
+        title: await fetchSpotifyTitle(url),
+      };
+      return res.status(HttpStatusCode.Success).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getMusicArtistTracks(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const { artistId } = validateProfileMusicArtistTracks.parse(req.params);
+      const tracks = await lookupItunesArtistTracks(artistId);
+
+      const result: APIProfileMusicArtistTracks = { tracks };
+      return res.status(HttpStatusCode.Success).json(result);
     } catch (err) {
       next(err);
     }
