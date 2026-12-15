@@ -4,6 +4,7 @@ import type { APIMessageEmbed } from "@mutualzz/types";
 import {
   type LinkImageResult,
   isAdultSiteUrl,
+  isTrustedKlipyEmbed,
   isVideoUrl,
   screenLinkEmbeds,
 } from "../src/util/nsfwScan/linkPreviews.ts";
@@ -52,7 +53,66 @@ describe("isAdultSiteUrl", () => {
   });
 });
 
+const klipyEmbed = (extra: Partial<APIMessageEmbed> = {}): APIMessageEmbed => ({
+  type: "gifv",
+  url: "https://klipy.com/gifs/monday-mood-14",
+  media: "https://static.klipy.com/ii/abc/1.mp4",
+  mediaSmall: "https://static.klipy.com/ii/abc/2.mp4",
+  image: "https://static.klipy.com/ii/abc/1.gif",
+  ...extra,
+});
+
+describe("isTrustedKlipyEmbed", () => {
+  test("trusts KLIPY GIFs whose media is all on KLIPY", () => {
+    assert.equal(isTrustedKlipyEmbed(klipyEmbed()), true);
+    assert.equal(isTrustedKlipyEmbed(klipyEmbed({ mediaSmall: null })), true);
+  });
+
+  test("refuses media hosted elsewhere or lookalike hosts", () => {
+    assert.equal(
+      isTrustedKlipyEmbed(klipyEmbed({ image: "https://example.com/1.gif" })),
+      false,
+    );
+    assert.equal(
+      isTrustedKlipyEmbed(
+        klipyEmbed({ media: "https://static.notklipy.com/1.mp4" }),
+      ),
+      false,
+    );
+    assert.equal(
+      isTrustedKlipyEmbed(
+        klipyEmbed({ image: "http://static.klipy.com/ii/abc/1.gif" }),
+      ),
+      false,
+    );
+  });
+
+  test("refuses other pages and embed types", () => {
+    assert.equal(
+      isTrustedKlipyEmbed(klipyEmbed({ url: "https://klipy.com/about" })),
+      false,
+    );
+    assert.equal(
+      isTrustedKlipyEmbed(klipyEmbed({ url: "https://evil.example/gifs/a" })),
+      false,
+    );
+    assert.equal(isTrustedKlipyEmbed(klipyEmbed({ type: "rich" })), false);
+  });
+});
+
 describe("screenLinkEmbeds", () => {
+  test("keeps KLIPY GIFs without checking their images", async () => {
+    const { checked, checkImage } = checker({
+      "https://static.klipy.com/ii/abc/1.gif": "unreadable",
+    });
+    const embeds = [klipyEmbed()];
+    assert.deepEqual(
+      await screenLinkEmbeds(embeds, { nsfwPlace: false, checkImage }),
+      embeds,
+    );
+    assert.deepEqual(checked, []);
+  });
+
   test("keeps clean previews untouched", async () => {
     const { checkImage } = checker({});
     const embeds = [richEmbed()];

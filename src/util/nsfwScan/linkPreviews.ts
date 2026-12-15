@@ -15,6 +15,8 @@ interface ScreenOptions {
 const MEDIA_FIELDS = ["image", "media", "mediaSmall", "thumbnail"] as const;
 const VIDEO_PATH = /\.(mp4|webm|mov|m4v)$/i;
 const ADULT_SITE_HOST = /(^|\.)redgifs\.com$/i;
+const KLIPY_HOST = /(^|\.)klipy\.com$/i;
+const KLIPY_GIF_PATH = /^\/gifs\/[^/]+\/?$/;
 
 const parseUrl = (value: string) => {
   try {
@@ -33,6 +35,23 @@ export const isAdultSiteUrl = (value: string | undefined) => {
   if (!value) return false;
   const parsed = parseUrl(value);
   return parsed ? ADULT_SITE_HOST.test(parsed.hostname) : false;
+};
+
+const isKlipyHost = (value: string) => {
+  const parsed = parseUrl(value);
+  return parsed?.protocol === "https:" && KLIPY_HOST.test(parsed.hostname);
+};
+
+export const isTrustedKlipyEmbed = (embed: APIMessageEmbed) => {
+  if (embed.type !== "gifv" || !embed.url) return false;
+  const page = parseUrl(embed.url);
+  if (!page || !isKlipyHost(embed.url) || !KLIPY_GIF_PATH.test(page.pathname))
+    return false;
+
+  return MEDIA_FIELDS.every((field) => {
+    const value = embed[field];
+    return !value || isKlipyHost(value);
+  });
 };
 
 const hasCard = (embed: APIMessageEmbed) =>
@@ -104,7 +123,11 @@ export const screenLinkEmbeds = async (
 
   const screened = await Promise.all(
     embeds.map((embed) =>
-      isAdultSiteUrl(embed.url) ? null : screenEmbed(embed, checkImage),
+      isAdultSiteUrl(embed.url)
+        ? null
+        : isTrustedKlipyEmbed(embed)
+          ? embed
+          : screenEmbed(embed, checkImage),
     ),
   );
   return screened.filter((embed): embed is APIMessageEmbed => embed !== null);
