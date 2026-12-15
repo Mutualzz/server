@@ -4,6 +4,9 @@ import { fetchExternalImage } from "../externalImage.ts";
 import { redis } from "../Redis.ts";
 import { type CheckLinkImage, screenLinkEmbeds } from "./linkPreviews.ts";
 import { scoreImageBuffer } from "./uploadCheck.ts";
+import { Logger } from "@mutualzz/logger";
+
+const logger = new Logger({ tag: "LinkPreviewCheck " });
 
 const VERDICT_CACHE_SECONDS = 24 * 60 * 60;
 
@@ -18,7 +21,8 @@ export const checkLinkImage: CheckLinkImage = async (url) => {
   let buffer: Buffer;
   try {
     buffer = Buffer.from(await fetchExternalImage(url));
-  } catch {
+  } catch (error) {
+    logger.warn(`Could not fetch link image ${url}: ${String(error)}`);
     return "unreadable";
   }
 
