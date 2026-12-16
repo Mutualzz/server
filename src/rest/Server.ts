@@ -162,7 +162,7 @@ export const scanUploads = async (
           const mediaType =
             detectMediaType(head) ?? (isDeclaredMedia ? file.mimetype : null);
 
-          if (!mediaType) continue;
+          if (!mediaType || mediaType.startsWith("audio/")) continue;
 
           if (
             await checkArachnid(
