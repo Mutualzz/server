@@ -5,6 +5,11 @@ import {
 } from "../threads";
 import { getCache, invalidateCache, setCache } from "@mutualzz/cache";
 import {
+  countSpaceEmojiUses,
+  countSpaceStickerUses,
+  emojiKeysInContent,
+} from "../topExpressions";
+import {
   channelRecipientsTable,
   db,
   messagesTable,
@@ -594,6 +599,23 @@ export async function createMessage(input: CreateMessageInput) {
       label: "channel:lastMessageId",
       run: () => setChannelLastMessageId(channel.id, message.id),
     },
+    ...(channel.spaceId
+      ? [
+          {
+            label: "expressions:countTop",
+            run: async () => {
+              const spaceId = channel.spaceId!;
+              await Promise.all([
+                countSpaceEmojiUses(
+                  spaceId,
+                  emojiKeysInContent(message.content),
+                ),
+                countSpaceStickerUses(spaceId, message.expressionIds ?? []),
+              ]);
+            },
+          },
+        ]
+      : []),
     ...(isThreadChannelType(channel.type)
       ? [
           {

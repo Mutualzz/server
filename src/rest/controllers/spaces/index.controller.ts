@@ -185,6 +185,8 @@ export default class SpacesController {
                 permissionFlags.ReadMessageHistory |
                 permissionFlags.UseExternalEmojis |
                 permissionFlags.UseExternalStickers |
+                permissionFlags.UseSoundboard |
+                permissionFlags.UseExternalSounds |
                 permissionFlags.EmbedLinks |
                 permissionFlags.AddReactions |
                 permissionFlags.ChangeNickname |

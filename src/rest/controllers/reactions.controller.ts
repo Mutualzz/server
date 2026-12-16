@@ -23,6 +23,7 @@ import {
   isChannelRecipient,
   MAX_REACTIONS_PER_MESSAGE,
   parseReactionEmojiInput,
+  reactionEmojiKey,
   parseReactionUsersQueryEmoji,
   reactionExistsForUser,
   requireChannelPermissions,
@@ -36,6 +37,7 @@ import {
   validateReactionUsersQuery,
 } from "@mutualzz/validators";
 import { and, eq } from "drizzle-orm";
+import { countSpaceEmojiUses } from "@mutualzz/util/topExpressions";
 import type { NextFunction, Request, Response } from "express";
 
 export default class ReactionsController {
@@ -60,7 +62,12 @@ export default class ReactionsController {
   private static async assertChannelAccess(
     channel: APIChannel,
     userId: string,
-    needed: ("ViewChannel" | "ReadMessageHistory" | "AddReactions" | "ManageMessages")[] = [],
+    needed: (
+      | "ViewChannel"
+      | "ReadMessageHistory"
+      | "AddReactions"
+      | "ManageMessages"
+    )[] = [],
   ) {
     switch (channel.type) {
       case ChannelType.DM:
@@ -145,8 +152,10 @@ export default class ReactionsController {
           expressionId: expressionId.toString(),
           channel,
           userId: user.id,
-          canUseExternalEmojis:
-            await ReactionsController.canUseExternalEmojis(channel, user.id),
+          canUseExternalEmojis: await ReactionsController.canUseExternalEmojis(
+            channel,
+            user.id,
+          ),
         });
       }
 
@@ -209,6 +218,17 @@ export default class ReactionsController {
           run: () =>
             ReactionsController.invalidateMessageCaches(channelId, messageId),
         },
+        ...(channel.spaceId
+          ? [
+              {
+                label: "expressions:countTopReaction",
+                run: () =>
+                  countSpaceEmojiUses(channel.spaceId!, [
+                    reactionEmojiKey(unicode, expressionId),
+                  ]),
+              },
+            ]
+          : []),
         {
           label: "event:MessageReactionAdd",
           run: async () =>
@@ -260,10 +280,7 @@ export default class ReactionsController {
       });
 
       if (!removed) {
-        throw new HttpException(
-          HttpStatusCode.NotFound,
-          "Reaction not found",
-        );
+        throw new HttpException(HttpStatusCode.NotFound, "Reaction not found");
       }
 
       res.status(HttpStatusCode.NoContent).send();
@@ -303,8 +320,9 @@ export default class ReactionsController {
   static async removeUser(req: Request, res: Response, next: NextFunction) {
     try {
       const { user } = req;
-      const { channelId, messageId, userId } =
-        validateReactionUserParams.parse(req.params);
+      const { channelId, messageId, userId } = validateReactionUserParams.parse(
+        req.params,
+      );
       const { emoji } = validateReactionEmojiBody.parse(req.body);
 
       const channel = await getChannel(channelId);
@@ -330,10 +348,7 @@ export default class ReactionsController {
       });
 
       if (!removed) {
-        throw new HttpException(
-          HttpStatusCode.NotFound,
-          "Reaction not found",
-        );
+        throw new HttpException(HttpStatusCode.NotFound, "Reaction not found");
       }
 
       res.status(HttpStatusCode.NoContent).send();
@@ -399,9 +414,9 @@ export default class ReactionsController {
         limit,
       });
 
-      res.status(HttpStatusCode.Success).json(
-        rows.map((row) => row.user).filter(Boolean),
-      );
+      res
+        .status(HttpStatusCode.Success)
+        .json(rows.map((row) => row.user).filter(Boolean));
     } catch (err) {
       next(err);
     }
@@ -482,10 +497,7 @@ export default class ReactionsController {
       );
 
       if (!exists) {
-        throw new HttpException(
-          HttpStatusCode.NotFound,
-          "Reaction not found",
-        );
+        throw new HttpException(HttpStatusCode.NotFound, "Reaction not found");
       }
 
       await deleteReactionsForEmoji({

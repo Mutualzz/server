@@ -42,6 +42,7 @@ export const userSettingsTable = pgTable("user_settings", {
   favoriteEmojis: text().array().default([]).notNull(),
   favoriteGifs: text().array().default([]).notNull(),
   favoriteStickers: text().array().default([]).notNull(),
+  favoriteSounds: text().array().default([]).notNull(),
 
   pushEnabled: boolean().notNull().default(true),
   pushDirectMessages: boolean().notNull().default(true),

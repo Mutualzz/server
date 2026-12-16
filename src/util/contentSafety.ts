@@ -13,6 +13,7 @@ const NCMEC_AUTH = Buffer.from(
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
+  "image/apng",
   "image/gif",
   "image/webp",
   "video/mp4",

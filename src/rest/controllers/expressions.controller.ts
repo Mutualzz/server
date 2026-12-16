@@ -1,11 +1,15 @@
 import type { NextFunction, Request, Response } from "express";
-import type { APIExpression } from "@mutualzz/types";
-import { HttpException, HttpStatusCode } from "@mutualzz/types";
+import type { APIExpression, APITopExpressions } from "@mutualzz/types";
+import { ExpressionType, HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
+  EXPRESSION_LIMITS,
   imageFileValidator,
+  soundFileValidator,
+  stickerFileValidator,
   validateExpressionParams,
   validateExpressionPatchBody,
   validateExpressionPutBody,
+  validateTopExpressionsQuery,
   zJsonString,
 } from "@mutualzz/validators";
 import { db, expressionsTable } from "@mutualzz/database";
@@ -25,8 +29,18 @@ import {
   GetObjectCommand,
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
-import sharp, { type Sharp } from "sharp";
-import { count, eq } from "drizzle-orm";
+import sharp from "sharp";
+import { prepareSticker } from "@mutualzz/util/stickers";
+import {
+  getTopSpaceEmojis,
+  getTopSpaceStickers,
+} from "@mutualzz/util/topExpressions";
+import {
+  prepareSound,
+  SOUND_CONTENT_TYPE,
+  SOUND_EXTENSION,
+} from "@mutualzz/util/soundboard";
+import { and, count, eq, isNull } from "drizzle-orm";
 import {
   deleteCache,
   getCache,
@@ -34,17 +48,70 @@ import {
   setCache,
 } from "@mutualzz/cache";
 
+const EXPRESSION_LIMIT_KEYS = {
+  [ExpressionType.Emoji]: "emoji",
+  [ExpressionType.Sticker]: "sticker",
+  [ExpressionType.Sound]: "sound",
+} as const;
+
+const EXPRESSION_LABELS = {
+  [ExpressionType.Emoji]: "emojis",
+  [ExpressionType.Sticker]: "stickers",
+  [ExpressionType.Sound]: "sounds",
+} as const;
+
+const CUSTOM_EMOJI_TAG = /^\d{5,}$/;
+
+const assertUsableEmoji = async (emojiId: string, userId: string) => {
+  const emoji = await execNormalized<APIExpression>(
+    db.query.expressionsTable.findFirst({
+      where: eq(expressionsTable.id, BigInt(emojiId)),
+    }),
+  );
+
+  if (!emoji || emoji.type !== ExpressionType.Emoji)
+    throw new HttpException(HttpStatusCode.BadRequest, "Emoji not found");
+
+  if (emoji.spaceId)
+    await requireSpacePermissions({
+      spaceId: emoji.spaceId,
+      userId,
+      needed: [],
+    });
+  else if (String(emoji.authorId) !== userId)
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "You cannot use this emoji",
+    );
+};
+
 export default class ExpressionsController {
   static async create(req: Request, res: Response, next: NextFunction) {
     try {
       const { user } = req;
 
-      const { spaceId, type, name, crop } = validateExpressionPutBody.parse({
+      const {
+        spaceId,
+        type,
+        name,
+        crop,
+        volume,
+        emojiId,
+        emojiName,
+        description,
+        tags,
+        trimStartMs,
+        trimEndMs,
+      } = validateExpressionPutBody.parse({
         ...req.body,
         crop: zJsonString.optional().parse(req.body.crop || undefined),
       });
 
-      const expressionFile = imageFileValidator.parse(req.file);
+      const expressionType = parseInt(type) as ExpressionType;
+      const isSound = expressionType === ExpressionType.Sound;
+      const isSticker = expressionType === ExpressionType.Sticker;
+      const limit = EXPRESSION_LIMITS[EXPRESSION_LIMIT_KEYS[expressionType]];
+      const label = EXPRESSION_LABELS[expressionType];
 
       if (spaceId) {
         await requireSpacePermissions({
@@ -58,55 +125,87 @@ export default class ExpressionsController {
             counted: count(),
           })
           .from(expressionsTable)
-          .where(eq(expressionsTable.spaceId, BigInt(spaceId)))
+          .where(
+            and(
+              eq(expressionsTable.spaceId, BigInt(spaceId)),
+              eq(expressionsTable.type, expressionType),
+            ),
+          )
           .then((r) => r[0]);
 
-        if (counted === 100)
+        if (counted >= limit)
           throw new HttpException(
             HttpStatusCode.Forbidden,
-            "Space has reached its maximum number of expressions",
+            `Space has reached its maximum number of ${label}`,
           );
       } else {
         const { counted } = await db
           .select({ counted: count() })
           .from(expressionsTable)
-          .where(eq(expressionsTable.authorId, BigInt(user.id)))
+          .where(
+            and(
+              eq(expressionsTable.authorId, BigInt(user.id)),
+              isNull(expressionsTable.spaceId),
+              eq(expressionsTable.type, expressionType),
+            ),
+          )
           .then((r) => r[0]);
 
-        if (counted === 100)
+        if (counted >= limit)
           throw new HttpException(
             HttpStatusCode.Forbidden,
-            "You have reached maximum number of expressions",
+            `You have reached the maximum number of ${label}`,
           );
       }
 
       const id = BigInt(Snowflake.generate());
 
-      const isGif = expressionFile.mimetype === "image/gif";
-      let buffer: Buffer | Uint8Array = expressionFile.buffer;
+      let buffer: Buffer | Uint8Array;
+      let assetHash: string;
+      let storedExt: string;
+      let contentType: string;
+      let durationMs: number | null = null;
 
-      let expressionSharp: Sharp;
-      if (isGif) {
-        expressionSharp = sharp(expressionFile.buffer, {
-          animated: true,
+      if (isSound) {
+        const soundFile = soundFileValidator.parse(req.file);
+        if (emojiId) await assertUsableEmoji(emojiId, user.id);
+
+        const prepared = await prepareSound(soundFile.buffer, {
+          startMs: trimStartMs,
+          endMs: trimEndMs,
         });
+        buffer = prepared.buffer;
+        durationMs = prepared.durationMs;
+        assetHash = generateHash(buffer, false);
+        storedExt = SOUND_EXTENSION;
+        contentType = SOUND_CONTENT_TYPE;
+      } else if (isSticker) {
+        const stickerFile = stickerFileValidator.parse(req.file);
+        if (tags && CUSTOM_EMOJI_TAG.test(tags))
+          await assertUsableEmoji(tags, user.id);
+        const prepared = await prepareSticker(stickerFile.buffer);
+        buffer = prepared.buffer;
+        assetHash = generateHash(buffer, prepared.animated);
+        storedExt = prepared.animated ? "gif" : "png";
+        contentType = prepared.animated ? "image/gif" : "image/png";
+      } else {
+        const expressionFile = imageFileValidator.parse(req.file);
+        const isGif = expressionFile.mimetype === "image/gif";
+        buffer = expressionFile.buffer;
 
-        if (crop) {
+        if (isGif && crop) {
           const { x, y, width, height } = crop;
-          expressionSharp = expressionSharp.extract({
-            left: x,
-            top: y,
-            width,
-            height,
-          });
-
-          buffer = await expressionSharp.toBuffer();
+          buffer = await sharp(expressionFile.buffer, { animated: true })
+            .extract({ left: x, top: y, width, height })
+            .toBuffer();
         }
+
+        assetHash = generateHash(buffer, isGif);
+        storedExt = isGif ? "gif" : "png";
+        contentType = isGif ? "image/gif" : "image/png";
       }
 
-      const assetHash = generateHash(buffer, isGif);
-      let existingImage = null;
-      const storedExt = isGif ? "gif" : "png";
+      let existingAsset = null;
 
       try {
         const { Body } = await s3Client.send(
@@ -116,18 +215,18 @@ export default class ExpressionsController {
           }),
         );
 
-        existingImage = Body;
+        existingAsset = Body;
       } catch {
         // Ignore
       }
 
-      if (!existingImage)
+      if (!existingAsset)
         await s3Client.send(
           new PutObjectCommand({
             Bucket: bucketName,
             Body: buffer,
             Key: `expressions/${id}/${assetHash}.${storedExt}`,
-            ContentType: isGif ? "image/gif" : "image/png",
+            ContentType: contentType,
           }),
         );
 
@@ -136,11 +235,25 @@ export default class ExpressionsController {
           .insert(expressionsTable)
           .values({
             id,
-            type: parseInt(type),
+            type: expressionType,
             authorId: BigInt(user.id),
             spaceId: spaceId ? BigInt(spaceId) : null,
             name: name || id.toString(),
             assetHash,
+            ...(isSound
+              ? {
+                  volume: volume ?? 1,
+                  emojiId: emojiId ? BigInt(emojiId) : null,
+                  emojiName: emojiId ? null : (emojiName ?? null),
+                  durationMs,
+                }
+              : {}),
+            ...(isSticker
+              ? {
+                  description: description ?? null,
+                  tags: tags ?? null,
+                }
+              : {}),
           })
           .returning()
           .then((res) => (res.length ? res[0] : null)),
@@ -178,6 +291,29 @@ export default class ExpressionsController {
             ]
           : []),
       ]);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async top(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { user } = req;
+      const { spaceId } = validateTopExpressionsQuery.parse(req.query);
+
+      await requireSpacePermissions({
+        spaceId,
+        userId: user.id,
+        needed: [],
+      });
+
+      const [emojis, stickers] = await Promise.all([
+        getTopSpaceEmojis(spaceId),
+        getTopSpaceStickers(spaceId),
+      ]);
+
+      const topExpressions: APITopExpressions = { emojis, stickers };
+      res.status(HttpStatusCode.Success).json(topExpressions);
     } catch (err) {
       next(err);
     }
@@ -229,26 +365,49 @@ export default class ExpressionsController {
           "Expression not found",
         );
 
-      const { name } = validateExpressionPatchBody(expression.type).parse(
-        req.body,
-      );
+      const { name, volume, emojiId, emojiName, description, tags } =
+        validateExpressionPatchBody(expression.type).parse(req.body);
+      const isSound = expression.type === ExpressionType.Sound;
+      const isSticker = expression.type === ExpressionType.Sticker;
 
+      const isAuthor = BigInt(expression.authorId) === BigInt(user.id);
       if (expression.spaceId)
         await requireSpacePermissions({
           spaceId: expression.spaceId,
           userId: user.id,
-          needed: ["ManageExpressions"],
+          needed: isAuthor
+            ? ["CreateExpressions", "ManageExpressions"]
+            : ["ManageExpressions"],
+          mode: "Any",
         });
-      else if (BigInt(expression.authorId) !== BigInt(user.id))
+      else if (!isAuthor)
         throw new HttpException(
           HttpStatusCode.Forbidden,
           "You cannot edit this expression",
         );
 
+      if (isSound && emojiId) await assertUsableEmoji(emojiId, user.id);
+      if (isSticker && tags && CUSTOM_EMOJI_TAG.test(tags))
+        await assertUsableEmoji(tags, user.id);
+
       const updatedExpression = await execNormalized<APIExpression | null>(
         db
           .update(expressionsTable)
-          .set({ name })
+          .set({
+            ...(name !== undefined ? { name } : {}),
+            ...(isSound && volume !== undefined ? { volume } : {}),
+            ...(isSound && emojiId !== undefined
+              ? {
+                  emojiId: emojiId ? BigInt(emojiId) : null,
+                  ...(emojiId ? { emojiName: null } : {}),
+                }
+              : {}),
+            ...(isSound && emojiName !== undefined && !emojiId
+              ? { emojiName }
+              : {}),
+            ...(isSticker && description !== undefined ? { description } : {}),
+            ...(isSticker && tags !== undefined ? { tags } : {}),
+          })
           .where(eq(expressionsTable.id, BigInt(expressionId)))
           .returning()
           .then((res) => (res.length ? res[0] : null)),
@@ -368,7 +527,12 @@ export default class ExpressionsController {
           : []),
       ]);
 
-      const ext = expression.assetHash.startsWith("a_") ? "gif" : "png";
+      const ext =
+        expression.type === ExpressionType.Sound
+          ? SOUND_EXTENSION
+          : expression.assetHash.startsWith("a_")
+            ? "gif"
+            : "png";
       try {
         await s3Client.send(
           new DeleteObjectCommand({

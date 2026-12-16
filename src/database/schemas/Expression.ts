@@ -1,12 +1,17 @@
-import { bigint, boolean, index, pgTable, smallint, text, timestamp, } from "drizzle-orm/pg-core";
+import {
+    bigint,
+    boolean,
+    doublePrecision,
+    index,
+    integer,
+    pgTable,
+    smallint,
+    text,
+    timestamp,
+} from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 import { usersTable } from "./users/User";
 import { spacesTable } from "./spaces/Space";
-
-// Expression Type
-// 0 - Preview
-// 1 - Sticker
-// For now these two
 
 // TODO: Add sharedWith for author to share if not in space. or if in space they should have manage expression
 
@@ -41,6 +46,14 @@ export const expressionsTable = pgTable(
             .default(sql`0`),
 
         animated: boolean().generatedAlwaysAs(sql`LEFT("assetHash", 2) = 'a_'`),
+
+        description: text(),
+        tags: text(),
+
+        volume: doublePrecision(),
+        emojiId: bigint({ mode: "bigint" }),
+        emojiName: text(),
+        durationMs: integer(),
 
         createdAt: timestamp({ withTimezone: true, mode: "date" })
             .notNull()

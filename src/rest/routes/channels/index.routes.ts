@@ -10,6 +10,7 @@ import uploadQuotaMiddleware from "@mutualzz/rest/middlewares/uploadQuota.middle
 import DMsController from "@mutualzz/rest/controllers/channels/dms.controller.ts";
 import ThreadsController from "@mutualzz/rest/controllers/channels/threads.controller.ts";
 import ForumsController from "@mutualzz/rest/controllers/channels/forums.controller.ts";
+import SoundboardController from "@mutualzz/rest/controllers/soundboard.controller.ts";
 
 const router = createRouter();
 
@@ -63,6 +64,11 @@ router.delete(
 );
 router.patch("/bulk", createLimiter(60_000, 10), ChannelsController.updateBulk);
 router.get("/:channelId", createLimiter(60_000, 60), ChannelsController.getOne);
+router.post(
+  "/:channelId/send-soundboard-sound",
+  createLimiter(10_000, 5),
+  SoundboardController.send,
+);
 router.patch(
   "/:channelId",
   createLimiter(60_000, 20),

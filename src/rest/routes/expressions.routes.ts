@@ -13,6 +13,7 @@ router.put(
   nsfwUploadCheck("expression"),
   ExpressionsController.create,
 );
+router.get("/top", createLimiter(10_000, 20), ExpressionsController.top);
 router.delete(
   "/:expressionId",
   createLimiter(60_000, 5),

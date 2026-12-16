@@ -4,18 +4,54 @@ import { contentEtag, normalizeFormat } from "@mutualzz/cdn/utils";
 import {
   AVIF_OPTIONS,
   limitRender,
-  resizeSquare,
+  resizeInside,
 } from "@mutualzz/cdn/utils/render";
 import { expressionsCache, getCache } from "@mutualzz/cache";
 import { MIME_TYPES } from "@mutualzz/cdn/Constants.ts";
 import { bucketName, s3Client } from "@mutualzz/util";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { SOUND_CONTENT_TYPE, SOUND_EXTENSION } from "@mutualzz/util/soundboard";
 import sharp, { type Sharp } from "sharp";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
   expressionsGetParams,
   expressionsGetQuery,
 } from "@mutualzz/validators";
+
+const SOUND_HASH = /^[a-f0-9]{64}$/;
+
+const sendSound = async (
+  res: Response,
+  expressionId: string,
+  baseName: string,
+) => {
+  if (!SOUND_HASH.test(baseName))
+    throw new HttpException(HttpStatusCode.NotFound, "Sound not found");
+
+  const cacheKey = `${expressionId}:${baseName}:${SOUND_EXTENSION}`;
+  let body = await getCache("expressions", cacheKey);
+
+  if (!body) {
+    try {
+      const { Body } = await s3Client.send(
+        new GetObjectCommand({
+          Bucket: bucketName,
+          Key: `expressions/${expressionId}/${baseName}.${SOUND_EXTENSION}`,
+        }),
+      );
+      if (!Body) throw new Error("Empty body");
+      body = await Body.transformToByteArray();
+    } catch {
+      throw new HttpException(HttpStatusCode.NotFound, "Sound not found");
+    }
+    expressionsCache.set(cacheKey, body);
+  }
+
+  res.setHeader("Cache-Control", "public, max-age=86400, immutable");
+  res.setHeader("ETag", contentEtag(body));
+  res.setHeader("Content-Type", SOUND_CONTENT_TYPE);
+  res.status(HttpStatusCode.Success).end(Buffer.from(body));
+};
 
 export default class ExpressionsController {
   static async getExpression(req: Request, res: Response, next: NextFunction) {
@@ -24,10 +60,13 @@ export default class ExpressionsController {
         req.params,
       );
 
-      const { format, size, animated } = expressionsGetQuery.parse(req.query);
-
       const baseName = path.basename(assetHash, path.extname(assetHash));
       const urlExt = path.extname(assetHash).replace(".", "").toLowerCase();
+
+      if (urlExt === SOUND_EXTENSION)
+        return await sendSound(res, expressionId, baseName);
+
+      const { format, size, animated } = expressionsGetQuery.parse(req.query);
 
       const isAnimatedHash = baseName.startsWith("a_");
 
@@ -95,7 +134,7 @@ export default class ExpressionsController {
       if (typeof image.toColourspace === "function")
         image = image.toColourspace("srgb");
 
-      if (size) image = await resizeSquare(image, sourceBody, size);
+      if (size) image = await resizeInside(image, sourceBody, size);
 
       let actualFormat: string = targetFormat;
 

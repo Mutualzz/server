@@ -20,6 +20,7 @@ import {
   type Verdict,
   verdictFromScores,
 } from "./scans.ts";
+import { apngToWebp, isApng } from "../stickers.ts";
 
 export type UploadVerdict = Verdict | "unavailable";
 
@@ -215,9 +216,14 @@ export const nsfwUploadCheck =
         if (!targetType)
           throw new HttpException(HttpStatusCode.BadRequest, "Unexpected file");
 
+        const rawBuffer = file.buffer ?? (await readFile(file.path));
+        const animatedPng = isApng(Buffer.from(rawBuffer));
+
         const verdict = await checkImageBuffer({
-          buffer: file.buffer ?? (await readFile(file.path)),
-          contentType: file.mimetype,
+          buffer: animatedPng
+            ? await apngToWebp(Buffer.from(rawBuffer))
+            : rawBuffer,
+          contentType: animatedPng ? "image/webp" : file.mimetype,
           uploaderId: user.id,
           targetType,
           targetId: snowflakeParam(req, targetIdParam),

@@ -120,3 +120,15 @@ export const resizeSquare = async (
 
   return image.resize(targetSize, targetSize, { fit: "cover" });
 };
+
+export const resizeInside = async (
+  image: Sharp,
+  source: Uint8Array,
+  size: number,
+) => {
+  const { width, height, pageHeight } = await sharp(source).metadata();
+  const largestSide = Math.max(width ?? size, pageHeight ?? height ?? size);
+  const targetSize = Math.min(size, largestSide);
+
+  return image.resize(targetSize, targetSize, { fit: "inside" });
+};

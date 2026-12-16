@@ -57,6 +57,7 @@ import {
   eq,
   inArray,
   isNull,
+  ne,
   notInArray,
   or,
   sql,
@@ -431,12 +432,15 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
     // Get expressions that a user can access to or is owner of
     execNormalizedMany<APIExpression>(
       db.query.expressionsTable.findMany({
-        where: or(
-          eq(expressionsTable.authorId, BigInt(user.id)),
-          sql`${expressionsTable.spaceId} = any(array(
+        where: and(
+          ne(expressionsTable.type, ExpressionType.Sound),
+          or(
+            eq(expressionsTable.authorId, BigInt(user.id)),
+            sql`${expressionsTable.spaceId} = any(array(
                         select sm."spaceId" from "space_members" sm
                         where sm."userId" = ${BigInt(user.id)}
                     ))`,
+          ),
         ),
       }),
     ),
