@@ -6,6 +6,7 @@ export interface GameCatalogEntry {
   id: string;
   name: string;
   exes: string[];
+  paths?: string[];
   iconHash?: string;
 }
 
@@ -59,18 +60,25 @@ function parseCatalog(raw: unknown): GameCatalogFile | null {
     if (!row || typeof row !== "object") continue;
     const game = row as Record<string, unknown>;
     if (typeof game.id !== "string" || typeof game.name !== "string") continue;
-    if (!Array.isArray(game.exes) || game.exes.length === 0) continue;
+    if (!Array.isArray(game.exes)) continue;
 
     const exes = game.exes
       .filter((exe): exe is string => typeof exe === "string")
       .map((exe) => exe.trim().toLowerCase())
       .filter((exe) => exe && !GENERIC_RUNTIME_EXES.has(exe));
-    if (!exes.length) continue;
+    const paths = Array.isArray(game.paths)
+      ? game.paths
+          .filter((exePath): exePath is string => typeof exePath === "string")
+          .map((exePath) => exePath.trim().toLowerCase())
+          .filter(Boolean)
+      : [];
+    if (!exes.length && !paths.length) continue;
 
     games.push({
       id: game.id,
       name: game.name,
       exes,
+      ...(paths.length ? { paths } : {}),
       ...(typeof game.iconHash === "string" ? { iconHash: game.iconHash } : {}),
     });
   }
@@ -105,7 +113,12 @@ export function getGameCatalogEtag() {
 export function getGameCatalogPublic(catalog: GameCatalogFile) {
   return {
     updatedAt: catalog.updatedAt,
-    games: catalog.games.map(({ id, name, exes }) => ({ id, name, exes })),
+    games: catalog.games.map(({ id, name, exes, paths }) => ({
+      id,
+      name,
+      exes,
+      ...(paths ? { paths } : {}),
+    })),
   };
 }
 
