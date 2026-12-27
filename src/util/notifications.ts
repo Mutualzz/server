@@ -211,6 +211,11 @@ const pushContent = async (
             ? "The upload scanner is down. New media is held until it's back."
             : "Open the staff panel to review it.",
       };
+    case "space_event_started":
+      return {
+        title: input.data?.eventName ?? "An event started",
+        body: `Happening now in ${input.data?.spaceName ?? "a space"}.`,
+      };
     case "scheduled_sent":
       return null;
   }

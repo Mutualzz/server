@@ -50,6 +50,7 @@ export const userSettingsTable = pgTable("user_settings", {
 
   shareActivity: boolean().notNull().default(true),
   shareRecentActivity: boolean().notNull().default(true),
+  shareSpaceInsights: boolean().notNull().default(true),
 
   nsfwEnabled: boolean().notNull().default(false),
 
@@ -57,6 +58,7 @@ export const userSettingsTable = pgTable("user_settings", {
   mentionsClearedBefore: bigint({ mode: "bigint" }),
 
   onboardingStep: text().$type<OnboardingStep>(),
+  showTour: boolean().notNull().default(false),
 
   whoCanDm: dmPrivacyEnum().notNull().default("everyone"),
   profileVisibility: profileVisibilityEnum().notNull().default("everyone"),

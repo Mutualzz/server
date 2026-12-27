@@ -8,6 +8,8 @@ const PUBLIC_ROUTES: { methods: string[]; pattern: RegExp }[] = [
   { methods: ["GET"], pattern: /^\/health(\/(live|ready|processes))?$/i },
   { methods: ["GET"], pattern: /^\/client-versions$/i },
   { methods: ["GET"], pattern: /^\/index\/ack$/i },
+  { methods: ["GET"], pattern: /^\/widgets\/(up-next|inbox|chats|spaces\/\d+)$/i },
+  { methods: ["POST"], pattern: /^\/widgets\/ack$/i },
   { methods: ["GET"], pattern: /^\/invites\/[^/]+$/i },
   { methods: ["GET"], pattern: /^\/games\/(catalog|icon)$/i },
   { methods: ["GET"], pattern: /^\/expressions\/[^/]+$/i },

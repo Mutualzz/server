@@ -1,8 +1,14 @@
 import { db, spaceMembersTable } from "@mutualzz/database";
 import { and, eq } from "drizzle-orm";
-import { type APISpaceMember, ChannelType, type Snowflake } from "@mutualzz/types";
+import {
+  type APISpaceMember,
+  ChannelType,
+  type Snowflake,
+} from "@mutualzz/types";
 import {
   ALL_BITS,
+  applyTimeoutBits,
+  applyVerificationBits,
   hasAll,
   hasAny,
   permissionFlags,
@@ -18,6 +24,7 @@ import {
 import {
   execNormalized,
   getChannel,
+  getMemberVerificationBlock,
   getSpace,
   isSpaceInLockdown,
 } from "@mutualzz/util";
@@ -79,14 +86,29 @@ export async function getEffectiveChannelBits(opts: {
 
   if (hasAny(baseBits, permissionFlags.Administrator)) return ALL_BITS;
 
-  return resolveEffectiveChannelBits({
+  const verificationBlock = await getMemberVerificationBlock({
+    space,
+    userId,
+    joinedAt: member.joinedAt,
+    memberFlags: member.flags,
     baseBits,
-    userId: member.userId,
-    everyoneRoleId: spaceId,
-    memberRoleIds,
-    parentOverwrites,
-    channelOverwrites,
+    roleIds: memberRoleIds,
   });
+
+  return applyVerificationBits(
+    applyTimeoutBits(
+      resolveEffectiveChannelBits({
+        baseBits,
+        userId: member.userId,
+        everyoneRoleId: spaceId,
+        memberRoleIds,
+        parentOverwrites,
+        channelOverwrites,
+      }),
+      member.timeoutUntil,
+    ),
+    verificationBlock,
+  );
 }
 
 export async function canVoiceConnect(opts: {

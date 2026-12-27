@@ -69,6 +69,7 @@ import {
   getSpaceNotificationSettingsForUser,
   serializeReadState,
 } from "@mutualzz/util/notificationSettings.ts";
+import { getChannelFollowsForUser } from "@mutualzz/util/channelFollows.ts";
 import { PresenceService } from "@mutualzz/gateway/presence/Presence.service.ts";
 import { VoiceStateRedis } from "@mutualzz/gateway/voice/VoiceState.redis.ts";
 import { getBlockedUserIds } from "./blocks.ts";
@@ -322,6 +323,7 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
     customStatusSchedule,
     minecraftLinkRow,
     spaceNotificationSettings,
+    spaceChannelFollows,
     bookmarkRows,
     reminderRows,
     scheduledMessageRows,
@@ -470,6 +472,8 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
 
     getSpaceNotificationSettingsForUser(user.id),
 
+    getChannelFollowsForUser(user.id),
+
     db.query.messageBookmarksTable.findMany({
       columns: {
         messageId: true,
@@ -603,6 +607,7 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
     settings,
     readStates,
     spaceNotificationSettings,
+    spaceChannelFollows,
     mergedPresences,
     profile: profile ? mapUserProfileRow(profile, user.pronouns ?? null) : null,
     presenceSchedule,

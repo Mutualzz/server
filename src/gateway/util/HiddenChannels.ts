@@ -10,7 +10,10 @@ import {
 } from "@mutualzz/util";
 import { inArray } from "drizzle-orm";
 import { logger } from "../Logger";
-import { canSocketViewChannel } from "./ChannelVisibility";
+import {
+  canSocketReadChannel,
+  canSocketViewChannel,
+} from "./ChannelVisibility";
 import { readHiddenChannels, saveHiddenChannels } from "./HiddenChannelStore";
 import { Send } from "./Send";
 import { SessionRuntime } from "./SessionRuntime";
@@ -177,6 +180,19 @@ export async function restrictChannelEvent(
       );
       return channels.length > 0 ? channels : null;
     }
+    case "SpaceEventCreate":
+    case "SpaceEventUpdate":
+    case "SpaceEventUserAdd":
+    case "SpaceEventUserRemove":
+      return !data?.channelId ||
+        (data?.spaceId &&
+          (await canSocketReadChannel(
+            socket,
+            String(data.spaceId),
+            String(data.channelId),
+          )))
+        ? data
+        : null;
     default:
       return data;
   }

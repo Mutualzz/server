@@ -1,4 +1,4 @@
-import { CopyObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import {
   db,
   messagesTable,
@@ -16,7 +16,10 @@ import {
   applyVerdict,
   gifEmbedFromAttachment,
   IS_TEST_ENVIRONMENT,
+  isGifLike,
+  moveObject,
   type NsfwScanRow,
+  originalFileKeys,
   publishMessageUpdate,
   publishPostUpdate,
   REVIEW_PREFIX,
@@ -44,14 +47,10 @@ const deleteObject = (key: string) =>
 
 const restoreRemovedFile = async (scan: NsfwScanRow) => {
   if (!scan.removedKey || scan.filePurgedAt) return false;
-  await s3Client.send(
-    new CopyObjectCommand({
-      Bucket: bucketName,
-      CopySource: `${bucketName}/${scan.removedKey}`,
-      Key: scan.objectKey,
-    }),
-  );
-  await deleteObject(scan.removedKey);
+  await moveObject(scan.removedKey, scan.objectKey);
+  const originalKeys = originalFileKeys(scan.id, scan.originalItem);
+  if (originalKeys)
+    await moveObject(originalKeys.removedKey, originalKeys.objectKey);
   return true;
 };
 
@@ -62,7 +61,7 @@ const restoredMedia = (
   const remaining = attachments.filter(
     (attachment) => attachment.id !== original.id,
   );
-  if (original.contentType === "image/gif")
+  if (isGifLike(original))
     return {
       attachments: remaining,
       gifEmbed: gifEmbedFromAttachment(original),
@@ -278,6 +277,9 @@ export const purgeExpiredSafetyFiles = async () => {
   for (const scan of expired) {
     const key = scan.removedKey ?? scan.objectKey;
     await deleteObject(key);
+    const originalKeys = originalFileKeys(scan.id, scan.originalItem);
+    if (originalKeys && scan.removedKey)
+      await deleteObject(originalKeys.removedKey);
     await db
       .update(nsfwScansTable)
       .set({ removedKey: null, filePurgedAt: new Date() })

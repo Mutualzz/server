@@ -1,4 +1,3 @@
-import { PutObjectCommand } from "@aws-sdk/client-s3";
 import {
   deleteCache,
   getCache,
@@ -14,18 +13,12 @@ import {
   postsTable,
   toPublicUser,
 } from "@mutualzz/database";
-import {
-  HttpException,
-  HttpStatusCode,
-  type APIAttachment,
-  type APIPost,
-} from "@mutualzz/types";
+import { HttpException, HttpStatusCode, type APIPost } from "@mutualzz/types";
 import {
   attachEngagementToPosts,
   attachExpressionsToPosts,
   attachHashtagsToPosts,
   buildEmbeds,
-  bucketName,
   emitEvent,
   execNormalized,
   execNormalizedMany,
@@ -37,12 +30,11 @@ import {
   publicUserColumns,
   requireNotRestricted,
   resolveExpressions,
-  s3Client,
   sanitizeContent,
   Snowflake,
   syncPostHashtags,
 } from "@mutualzz/util";
-import { imageSource, uploadBody } from "@mutualzz/util/messages/attachments";
+import { uploadMessageAttachments } from "@mutualzz/util/messages/attachments";
 import {
   postsFeedQuery,
   postsForYouQuery,
@@ -77,7 +69,6 @@ import {
   nsfwPostFilter,
 } from "@mutualzz/util/postVisibility";
 import type { NextFunction, Request, Response } from "express";
-import sharp from "sharp";
 
 const MAX_SCHEDULE_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -152,56 +143,10 @@ export default class PostsController {
 
       const postId = BigInt(Snowflake.generate());
 
-      const allUploaded: APIAttachment[] = await Promise.all(
-        uploadedFiles.map(async (file) => {
-          const attachmentId = Snowflake.generate();
-          const originalName =
-            typeof file.originalname === "string"
-              ? file.originalname.trim()
-              : "";
-          const fallbackExt =
-            file.mimetype
-              .split("/")[1]
-              ?.split(";")[0]
-              ?.replace("jpeg", "jpg") || "bin";
-          const safeName = (
-            originalName || `attachment.${fallbackExt}`
-          ).replace(/[^a-zA-Z0-9._-]/g, "_");
-          const key = `attachments/${postId}/${attachmentId}_${safeName}`;
-
-          await s3Client.send(
-            new PutObjectCommand({
-              Bucket: bucketName,
-              Body: uploadBody(file),
-              ContentLength: file.size,
-              Key: key,
-              ContentType: file.mimetype,
-            }),
-          );
-
-          let width: number | undefined;
-          let height: number | undefined;
-          if (file.mimetype.startsWith("image/")) {
-            try {
-              const meta = await sharp(imageSource(file)).metadata();
-              width = meta.width;
-              height = meta.height;
-            } catch {
-              // ignore dimension errors
-            }
-          }
-
-          const cdnBase = process.env.CDN_URL ?? "";
-          return {
-            id: attachmentId,
-            filename: originalName || `attachment.${fallbackExt}`,
-            size: file.size,
-            contentType: file.mimetype,
-            url: `${cdnBase}/${key}`,
-            width,
-            height,
-          } satisfies APIAttachment;
-        }),
+      const allUploaded = await uploadMessageAttachments(
+        postId.toString(),
+        uploadedFiles,
+        [],
       );
 
       const { attachments, gifEmbeds } = prepareUploadedMedia(

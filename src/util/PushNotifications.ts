@@ -10,15 +10,10 @@ import {
 import { readStatesTable } from "@mutualzz/database/schemas/ReadState";
 import { PresenceService } from "@mutualzz/gateway/presence/Presence.service";
 import { unavailableLike } from "@mutualzz/gateway/util/Calculations";
-import { Logger } from "@mutualzz/logger";
 import { BitField, readStateFlags } from "@mutualzz/bitfield";
 import { type APIMessage, ChannelType, ReadStateType } from "@mutualzz/types";
 import { and, eq, sql } from "drizzle-orm";
-import {
-  Expo,
-  type ExpoPushMessage,
-  type ExpoPushTicket,
-} from "expo-server-sdk";
+import { Expo, type ExpoPushMessage } from "expo-server-sdk";
 
 import {
   buildAuthorAvatarUrl,
@@ -32,23 +27,11 @@ import {
 import { shouldDeliverMessageNotification } from "@mutualzz/types";
 import { bigintArray } from "./bigintArray.ts";
 import { filterMessageRecipients } from "./messages/messageRecipients.ts";
+import { deliverPushMessages, getTokensForUsers } from "./pushDelivery.ts";
+import { refreshMessageWidgets, refreshSpaceWidgets } from "./widgetRefresh.ts";
 
 const MESSAGE_PUSH_DISPLAY_MODE = "notifee";
 const ANDROID_MESSAGE_CHANNEL_ID = "messages";
-
-const logger = new Logger({ tag: "PushNotifications" });
-
-const expoAccessToken = process.env.EXPO_ACCESS_TOKEN?.trim();
-
-if (!expoAccessToken) {
-  logger.warn(
-    "EXPO_ACCESS_TOKEN is not set. Push delivery works without it unless enhanced push security is enabled in the EAS dashboard.",
-  );
-}
-
-const expo = new Expo(
-  expoAccessToken ? { accessToken: expoAccessToken } : undefined,
-);
 
 const APP_SCHEME = "com.mutualzz.app";
 const DM_REPLY_CATEGORY_ID = "dm_reply";
@@ -240,95 +223,6 @@ function shouldSendPushForSettings(
   return true;
 }
 
-async function getTokensForUsers(userIds: string[]) {
-  if (userIds.length === 0) {
-    return new Map<string, { token: string; platform: string }[]>();
-  }
-
-  const rows = await db
-    .select({
-      userId: pushTokensTable.userId,
-      token: pushTokensTable.token,
-      platform: pushTokensTable.platform,
-    })
-    .from(pushTokensTable)
-    .where(sql`${pushTokensTable.userId} = ANY(${bigintArray(userIds)})`);
-
-  const tokensByUser = new Map<string, { token: string; platform: string }[]>();
-
-  for (const row of rows) {
-    const userId = row.userId.toString();
-    const existing = tokensByUser.get(userId) ?? [];
-    existing.push({
-      token: row.token,
-      platform: row.platform,
-    });
-    tokensByUser.set(userId, existing);
-  }
-
-  return tokensByUser;
-}
-
-async function removeInvalidTokens(tokens: string[]) {
-  if (tokens.length === 0) return;
-
-  await db
-    .delete(pushTokensTable)
-    .where(
-      sql`${pushTokensTable.token} = ANY(ARRAY[${sql.raw(tokens.map((token) => `'${token.replace(/'/g, "''")}'`).join(","))}]::text[])`,
-    );
-}
-
-async function deliverPushMessages(messages: ExpoPushMessage[]) {
-  const validMessages = messages.filter((message) =>
-    Expo.isExpoPushToken(message.to),
-  );
-
-  if (validMessages.length === 0) return;
-
-  const chunks = expo.chunkPushNotifications(validMessages);
-  const invalidTokens: string[] = [];
-
-  for (const chunk of chunks) {
-    let tickets: ExpoPushTicket[];
-    try {
-      tickets = await expo.sendPushNotificationsAsync(chunk);
-    } catch (error) {
-      logger.warn("Failed to send push notification chunk", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      continue;
-    }
-
-    tickets.forEach((ticket, index) => {
-      if (ticket.status !== "error") return;
-
-      const token = chunk[index]?.to;
-      if (
-        token &&
-        typeof token === "string" &&
-        ticket.details?.error === "DeviceNotRegistered"
-      ) {
-        invalidTokens.push(token);
-        return;
-      }
-
-      if (ticket.details?.error === "InvalidCredentials") {
-        logger.error(
-          "Expo push rejected request. Set EXPO_ACCESS_TOKEN if enhanced push security is enabled in EAS.",
-          {
-            message: ticket.message,
-          },
-        );
-      }
-    });
-  }
-
-  if (invalidTokens.length > 0) {
-    await removeInvalidTokens(invalidTokens);
-  }
-}
-
 export async function sendMessagePushNotifications(
   ctx: MessagePushContext,
 ): Promise<void> {
@@ -368,6 +262,7 @@ export async function sendMessagePushNotifications(
         recipientIds,
         ctx.channel.id,
         ctx.channel.spaceId,
+        ctx.channel,
       ),
     ]);
   const directMentionIds = new Set(ctx.userMentionIds);
@@ -394,6 +289,7 @@ export async function sendMessagePushNotifications(
 
       const resolved = notificationsByUser.get(userId);
       if (!resolved) return;
+      if (resolved.hidden && !userCtx.isDirectMention) return;
 
       if (
         !shouldDeliverMessageNotification(
@@ -473,6 +369,13 @@ export async function sendMessagePushNotifications(
   );
 
   await deliverPushMessages(messages);
+
+  const mentionedIds = recipientIds.filter((userId) =>
+    mentionRecipients.has(userId),
+  );
+  await refreshMessageWidgets(mentionedIds);
+  if (ctx.channel.spaceId)
+    await refreshSpaceWidgets(ctx.channel.spaceId, mentionedIds);
 }
 
 export async function deletePushTokensForUser(

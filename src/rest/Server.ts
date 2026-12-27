@@ -42,6 +42,7 @@ import {
   isPdfBuffer,
   UnscannablePdfError,
 } from "@mutualzz/util/pdfImages";
+import { convertJxlUpload, JXL_TYPE } from "@mutualzz/util/jxl/convertUpload";
 import { closeHttpServer } from "@mutualzz/util/closeHttpServer";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import type { NextFunction, Request, Response } from "express";
@@ -65,6 +66,8 @@ const FILE_HEAD_BYTES = 64;
 const uploadFileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
   const fontMimeType = fontMimeTypeForFilename(file.originalname);
   if (fontMimeType) file.mimetype = fontMimeType;
+  if (/\.jxl$/i.test(file.originalname) && !file.mimetype.startsWith("image/"))
+    file.mimetype = JXL_TYPE;
 
   const { ok, reason } = validateAttachment(file.mimetype, file.size);
   if (!ok)
@@ -131,6 +134,10 @@ export const scanUploads = async (
     const uploadedAt = new Date().toISOString();
 
     for (const file of files) {
+      const isConverted = await convertJxlUpload(
+        file,
+        await readFileHead(file),
+      );
       const head = await readFileHead(file);
       if (
         (file.mimetype === "application/octet-stream" ||
@@ -200,9 +207,11 @@ export const scanUploads = async (
             user,
             ipAddress: getClientIp(req) ?? "unknown",
             uploadedAt: new Date(uploadedAt),
-            buffer: file.buffer ?? (await readFile(file.path)),
-            filename: file.originalname,
-            mimeType: matchedMimeType,
+            buffer:
+              file.original?.buffer ??
+              (file.path ? await readFile(file.path) : file.buffer),
+            filename: file.original?.filename ?? file.originalname,
+            mimeType: isConverted ? JXL_TYPE : matchedMimeType,
             route: req.originalUrl,
             detector: "arachnid",
             spaceId: routeParams.spaceId,

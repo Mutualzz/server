@@ -111,19 +111,21 @@ export const assertCanScheduleIn = async (
 
 export const deleteScheduledAttachments = (attachments: APIAttachment[]) =>
   Promise.all(
-    attachments.map((attachment) => {
-      const keyStart = attachment.url.indexOf("attachments/");
-      if (keyStart === -1) return undefined;
+    attachments
+      .flatMap(({ url, original }) => (original ? [url, original.url] : [url]))
+      .map((url) => {
+        const keyStart = url.indexOf("attachments/");
+        if (keyStart === -1) return undefined;
 
-      return s3Client
-        .send(
-          new DeleteObjectCommand({
-            Bucket: bucketName,
-            Key: attachment.url.slice(keyStart),
-          }),
-        )
-        .catch(() => undefined);
-    }),
+        return s3Client
+          .send(
+            new DeleteObjectCommand({
+              Bucket: bucketName,
+              Key: url.slice(keyStart),
+            }),
+          )
+          .catch(() => undefined);
+      }),
   );
 
 const failureReasonFor = (error: unknown) =>

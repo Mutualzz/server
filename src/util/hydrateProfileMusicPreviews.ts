@@ -1,5 +1,4 @@
 import type {
-  APIMobileProfileBlock,
   APIProfileBlock,
   APIProfileMusic,
   APIProfileMusicSearchTrack,
@@ -62,9 +61,7 @@ const hydrateProfileMusic = async (
   return { ...music, previewUrl };
 };
 
-const hydrateMusicBlock = async <
-  T extends APIProfileBlock | APIMobileProfileBlock,
->(
+const hydrateMusicBlock = async <T extends APIProfileBlock>(
   block: T,
 ): Promise<T> => {
   if (block.type !== "music") return block;
@@ -76,32 +73,25 @@ const hydrateMusicBlock = async <
 export const hydrateUserProfileMusicPreviews = async (
   profile: APIUserProfile,
 ): Promise<APIUserProfile> => {
-  const [profileMusic, blocks, mobileBlocks] = await Promise.all([
+  const [profileMusic, blocks] = await Promise.all([
     hydrateProfileMusic(profile.profileMusic),
     Promise.all(profile.blocks.map((block) => hydrateMusicBlock(block))),
-    Promise.all(profile.mobileBlocks.map((block) => hydrateMusicBlock(block))),
   ]);
 
   return {
     ...profile,
     profileMusic: profileMusic ?? null,
     blocks,
-    mobileBlocks,
   };
 };
 
 export const hydrateSpaceProfileMusicPreviews = async (
   profile: APISpaceMemberProfile,
 ): Promise<APISpaceMemberProfile> => {
-  const [profileMusic, blocks, mobileBlocks] = await Promise.all([
+  const [profileMusic, blocks] = await Promise.all([
     hydrateProfileMusic(profile.profileMusic),
     profile.blocks
       ? Promise.all(profile.blocks.map((block) => hydrateMusicBlock(block)))
-      : null,
-    profile.mobileBlocks
-      ? Promise.all(
-          profile.mobileBlocks.map((block) => hydrateMusicBlock(block)),
-        )
       : null,
   ]);
 
@@ -109,6 +99,5 @@ export const hydrateSpaceProfileMusicPreviews = async (
     ...profile,
     profileMusic: profileMusic ?? null,
     blocks,
-    mobileBlocks,
   };
 };

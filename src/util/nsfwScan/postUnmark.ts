@@ -38,9 +38,10 @@ const attachmentFromUploadedGif = async (
     id: Snowflake.generate(),
     filename: embed.title || "image.gif",
     size: head.ContentLength ?? 0,
-    contentType: GIF_TYPE,
+    contentType: embed.original ? (head.ContentType ?? "image/webp") : GIF_TYPE,
     url,
     ...(embed.spoiler ? { spoiler: true } : {}),
+    ...(embed.original ? { animated: true, original: embed.original } : {}),
   };
 };
 

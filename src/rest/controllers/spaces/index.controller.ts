@@ -59,7 +59,13 @@ import type { NextFunction, Request, Response } from "express";
 import sharp, { type Sharp } from "sharp";
 import { handOverSpaceThemes } from "../../../util/themeSharing.ts";
 import {
+  auditReason,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+import {
   canSpaceUseVanity,
+  systemChannelFlagsMask,
   memberFlags,
   permissionFlags,
   roleFlags,
@@ -67,8 +73,12 @@ import {
 import {
   deleteSpaceImage,
   storeSpaceImage,
+  SPACE_COLUMN_IMAGE_KINDS,
+  type SpaceColumnImageKind,
   type SpaceImageKind,
 } from "@mutualzz/util/spaceImages.ts";
+import { spaceGuideResourceImages } from "@mutualzz/util/spaceGuide.ts";
+import { spaceEventCoverImages } from "@mutualzz/util/spaceEvents.ts";
 import {
   assertAllowedSpaceLinks,
   assertKnownGames,
@@ -149,11 +159,13 @@ export default class SpacesController {
         spaceValues.icon = iconHash;
       }
 
+      const defaultTextChannelId = BigInt(Snowflake.generate());
+
       const { space, settings } = await db.transaction(async (tx) => {
         const newSpace = await execNormalized<APISpace | null>(
           tx
             .insert(spacesTable)
-            .values(spaceValues)
+            .values({ ...spaceValues, systemChannelId: defaultTextChannelId })
             .returning()
             .then((res) => (res.length ? res[0] : null)),
         );
@@ -252,7 +264,7 @@ export default class SpacesController {
           tx
             .insert(channelsTable)
             .values({
-              id: BigInt(Snowflake.generate()),
+              id: defaultTextChannelId,
               type: ChannelType.Text,
               spaceId: BigInt(newSpace.id),
               name: "General",
@@ -426,6 +438,11 @@ export default class SpacesController {
         themeId,
         vanityCode,
         vanityChannelId,
+        systemChannelId,
+        rulesChannelId,
+        systemChannelFlags,
+        verificationLevel,
+        defaultNotificationLevel,
         bannerColor,
         locale,
         traits,
@@ -438,14 +455,9 @@ export default class SpacesController {
       });
 
       const uploadedFiles = (req.files ?? {}) as Partial<
-        Record<SpaceImageKind, Express.Multer.File[]>
+        Record<SpaceColumnImageKind, Express.Multer.File[]>
       >;
-      const imageKinds: SpaceImageKind[] = [
-        "icon",
-        "banner",
-        "inviteBackground",
-      ];
-      const imageChanges = imageKinds.map((kind) => ({
+      const imageChanges = SPACE_COLUMN_IMAGE_KINDS.map((kind) => ({
         kind,
         file: imageFileValidator.optional().parse(uploadedFiles[kind]?.[0]),
         remove: req.body[kind] === "",
@@ -512,6 +524,50 @@ export default class SpacesController {
           ? BigInt(vanityChannelId)
           : null;
       }
+
+      if (systemChannelId !== undefined) {
+        if (systemChannelId !== null) {
+          const systemChannel = await getChannel(systemChannelId);
+          if (
+            systemChannel?.spaceId !== space.id ||
+            systemChannel.type !== ChannelType.Text
+          )
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invalid system channel",
+            );
+        }
+
+        updates.systemChannelId = systemChannelId
+          ? BigInt(systemChannelId)
+          : null;
+      }
+
+      if (rulesChannelId !== undefined) {
+        if (rulesChannelId !== null) {
+          const rulesChannel = await getChannel(rulesChannelId);
+          if (
+            rulesChannel?.spaceId !== space.id ||
+            rulesChannel.type !== ChannelType.Text
+          )
+            throw new HttpException(
+              HttpStatusCode.BadRequest,
+              "Invalid rules channel",
+            );
+        }
+
+        updates.rulesChannelId = rulesChannelId ? BigInt(rulesChannelId) : null;
+      }
+
+      if (systemChannelFlags !== undefined)
+        updates.systemChannelFlags =
+          systemChannelFlags & systemChannelFlagsMask;
+
+      if (verificationLevel !== undefined)
+        updates.verificationLevel = verificationLevel;
+
+      if (defaultNotificationLevel !== undefined)
+        updates.defaultNotificationLevel = defaultNotificationLevel;
 
       if (themeId !== undefined) {
         if (themeId === null) {
@@ -597,6 +653,14 @@ export default class SpacesController {
       for (const { kind, hash } of staleImages)
         void deleteSpaceImage(kind, space.id, hash);
 
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "space.update",
+        changes: diffAuditChanges(space, updatedSpace, Object.keys(updates)),
+        reason: auditReason(req),
+      });
+
       const spaceWithTheme = await attachSpaceTheme(updatedSpace);
 
       void setCache("space", updatedSpace.id, updatedSpace);
@@ -635,17 +699,20 @@ export default class SpacesController {
 
       await handOverSpaceThemes([BigInt(space.id)]);
 
-      const spaceImageKinds: SpaceImageKind[] = [
-        "icon",
-        "banner",
-        "inviteBackground",
-      ];
-      await Promise.all(
-        spaceImageKinds.map((kind) => {
+      const guideImages = await spaceGuideResourceImages(space.id);
+      const eventCovers = await spaceEventCoverImages(space.id);
+      await Promise.all([
+        ...SPACE_COLUMN_IMAGE_KINDS.map((kind) => {
           const hash = space[kind];
           return hash ? deleteSpaceImage(kind, space.id, hash) : null;
         }),
-      );
+        ...guideImages.map((hash) =>
+          deleteSpaceImage("guideResource", space.id, hash),
+        ),
+        ...eventCovers.map((hash) =>
+          deleteSpaceImage("eventCover", space.id, hash),
+        ),
+      ]);
 
       const { settings, deletedSpace } = await db.transaction(async (tx) => {
         await allowLongStatements(tx);

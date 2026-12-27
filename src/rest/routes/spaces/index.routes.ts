@@ -7,11 +7,21 @@ import InvitesController from "@mutualzz/rest/controllers/invites.controller.ts"
 import MessagesController from "@mutualzz/rest/controllers/messages.controller.ts";
 import SpacesController from "@mutualzz/rest/controllers/spaces/index.controller.ts";
 import SpaceNotificationSettingsController from "@mutualzz/rest/controllers/spaces/notificationSettings.controller.ts";
+import SpaceChannelFollowsController from "@mutualzz/rest/controllers/spaces/channelFollows.controller.ts";
+import SpaceOnboardingController from "@mutualzz/rest/controllers/spaces/onboarding.controller.ts";
+import SpaceRulesController from "@mutualzz/rest/controllers/spaces/rules.controller.ts";
+import SpaceGuideController, {
+  SPACE_GUIDE_RESOURCE_IMAGE_FIELDS,
+} from "@mutualzz/rest/controllers/spaces/guide.controller.ts";
 import MembersController from "@mutualzz/rest/controllers/spaces/members.controller.ts";
 import SpaceProfileController from "@mutualzz/rest/controllers/@me/spaceProfile.controller.ts";
 import RolesController from "@mutualzz/rest/controllers/spaces/roles.controllers.ts";
 import SpaceThemesController from "@mutualzz/rest/controllers/spaces/themes.controller.ts";
 import SpaceDiscoveryController from "@mutualzz/rest/controllers/spaces/discovery.controller.ts";
+import SpaceAuditLogController from "@mutualzz/rest/controllers/spaces/auditLog.controller.ts";
+import SpaceInsightsController from "@mutualzz/rest/controllers/spaces/insights.controller.ts";
+import SpaceEventsController from "@mutualzz/rest/controllers/spaces/events.controller.ts";
+import SpaceAutoModController from "@mutualzz/rest/controllers/spaces/automod.controller.ts";
 import { createLimiter, createRouter } from "@mutualzz/util";
 
 const router = createRouter();
@@ -31,6 +41,7 @@ router.patch(
     { name: "icon", maxCount: 1 },
     { name: "banner", maxCount: 1 },
     { name: "inviteBackground", maxCount: 1 },
+    { name: "guideBanner", maxCount: 1 },
   ]),
   scanUploads,
   nsfwUploadCheck(
@@ -38,6 +49,7 @@ router.patch(
       icon: "space_icon",
       banner: "space_banner",
       inviteBackground: "space_invite_background",
+      guideBanner: "space_guide_banner",
     },
     "spaceId",
   ),
@@ -72,6 +84,18 @@ router.delete(
 );
 
 router.get(
+  "/:spaceId/audit-log",
+  createLimiter(60_000, 30),
+  SpaceAuditLogController.getAll,
+);
+
+router.get(
+  "/:spaceId/insights",
+  createLimiter(60_000, 30),
+  SpaceInsightsController.get,
+);
+
+router.get(
   "/:spaceId/notification-settings",
   createLimiter(60_000, 60),
   SpaceNotificationSettingsController.get,
@@ -80,6 +104,134 @@ router.patch(
   "/:spaceId/notification-settings",
   createLimiter(60_000, 30),
   SpaceNotificationSettingsController.patch,
+);
+
+router.get(
+  "/:spaceId/members/@me/channel-follows",
+  createLimiter(60_000, 60),
+  SpaceChannelFollowsController.get,
+);
+router.patch(
+  "/:spaceId/members/@me/channel-follows",
+  createLimiter(60_000, 60),
+  SpaceChannelFollowsController.patch,
+);
+
+router.get(
+  "/:spaceId/onboarding",
+  createLimiter(60_000, 60),
+  SpaceOnboardingController.get,
+);
+router.put(
+  "/:spaceId/onboarding",
+  createLimiter(60_000, 20),
+  SpaceOnboardingController.put,
+);
+router.put(
+  "/:spaceId/members/@me/onboarding",
+  createLimiter(60_000, 60),
+  SpaceOnboardingController.putMe,
+);
+router.get(
+  "/:spaceId/guide",
+  createLimiter(60_000, 60),
+  SpaceGuideController.get,
+);
+router.put(
+  "/:spaceId/guide",
+  createLimiter(60_000, 20),
+  upload.fields(
+    SPACE_GUIDE_RESOURCE_IMAGE_FIELDS.map((name) => ({ name, maxCount: 1 })),
+  ),
+  scanUploads,
+  nsfwUploadCheck("space_guide_resource", "spaceId"),
+  SpaceGuideController.put,
+);
+router.put(
+  "/:spaceId/members/@me/guide/todos/:todoId",
+  createLimiter(60_000, 60),
+  SpaceGuideController.completeTodo,
+);
+router.get(
+  "/:spaceId/events",
+  createLimiter(60_000, 60),
+  SpaceEventsController.getAll,
+);
+router.post(
+  "/:spaceId/events",
+  createLimiter(60_000, 10),
+  upload.single("image"),
+  scanUploads,
+  nsfwUploadCheck("space_event_cover", "spaceId"),
+  SpaceEventsController.create,
+);
+router.get(
+  "/:spaceId/events/:eventId",
+  createLimiter(60_000, 60),
+  SpaceEventsController.getOne,
+);
+router.patch(
+  "/:spaceId/events/:eventId",
+  createLimiter(60_000, 30),
+  upload.single("image"),
+  scanUploads,
+  nsfwUploadCheck("space_event_cover", "spaceId"),
+  SpaceEventsController.update,
+);
+router.delete(
+  "/:spaceId/events/:eventId",
+  createLimiter(60_000, 30),
+  SpaceEventsController.delete,
+);
+router.get(
+  "/:spaceId/events/:eventId/interested",
+  createLimiter(60_000, 30),
+  SpaceEventsController.getInterested,
+);
+router.put(
+  "/:spaceId/events/:eventId/interested/@me",
+  createLimiter(60_000, 30),
+  SpaceEventsController.addInterest,
+);
+router.delete(
+  "/:spaceId/events/:eventId/interested/@me",
+  createLimiter(60_000, 30),
+  SpaceEventsController.removeInterest,
+);
+router.get(
+  "/:spaceId/automod/rules",
+  createLimiter(60_000, 60),
+  SpaceAutoModController.getAll,
+);
+router.post(
+  "/:spaceId/automod/rules",
+  createLimiter(60_000, 10),
+  SpaceAutoModController.create,
+);
+router.patch(
+  "/:spaceId/automod/rules/:ruleId",
+  createLimiter(60_000, 30),
+  SpaceAutoModController.update,
+);
+router.delete(
+  "/:spaceId/automod/rules/:ruleId",
+  createLimiter(60_000, 30),
+  SpaceAutoModController.delete,
+);
+router.get(
+  "/:spaceId/rules",
+  createLimiter(60_000, 60),
+  SpaceRulesController.get,
+);
+router.put(
+  "/:spaceId/rules",
+  createLimiter(60_000, 20),
+  SpaceRulesController.put,
+);
+router.put(
+  "/:spaceId/members/@me/screening",
+  createLimiter(60_000, 20),
+  SpaceRulesController.accept,
 );
 
 // Invites
@@ -154,6 +306,11 @@ router.post(
   "/:spaceId/members/:userId/kick",
   createLimiter(60_000, 30),
   MembersController.kick,
+);
+router.patch(
+  "/:spaceId/members/:userId/timeout",
+  createLimiter(60_000, 30),
+  MembersController.timeout,
 );
 router.put(
   "/:spaceId/members/:userId/ban",

@@ -88,6 +88,8 @@ import {
   isSlowmodeActiveFor,
   reserveSlowmodeSlot,
 } from "./slowmode.ts";
+import { enforceAutoMod } from "../automod/enforce.ts";
+import { completeChatGuideTodos } from "../spaceGuide.ts";
 
 type MessageBody = z.infer<typeof validateMessageBodyPut>;
 
@@ -110,6 +112,7 @@ export interface CreateMessageInput extends Pick<
   skipSlowmode?: boolean;
   messageId?: string;
   forumPostStarter?: boolean;
+  skipAutoMod?: boolean;
 }
 
 const MAX_POSTGRES_BIGINT = 9223372036854775807n;
@@ -254,6 +257,17 @@ export async function createMessage(input: CreateMessageInput) {
   const slowmodeApplies =
     !input.skipSlowmode && (await isSlowmodeActiveFor(channel, user.id));
   if (slowmodeApplies) await assertSlowmodeReady(channel.id, user.id);
+
+  if (channel.spaceId && !input.skipAutoMod)
+    await enforceAutoMod({
+      spaceId: channel.spaceId,
+      author: user,
+      source: "message",
+      content,
+      channelId: channel.id,
+      parentChannelId: channel.parentId ?? null,
+      notifyInChannel: true,
+    });
 
   let canUseExternalEmojis = false;
   let canEmbed = false;
@@ -614,6 +628,11 @@ export async function createMessage(input: CreateMessageInput) {
               ]);
             },
           },
+          {
+            label: "guide:chatTodos",
+            run: () =>
+              completeChatGuideTodos(channel.spaceId!, channel.id, user.id),
+          },
         ]
       : []),
     ...(isThreadChannelType(channel.type)
@@ -742,6 +761,7 @@ export async function createMessage(input: CreateMessageInput) {
             candidateIds,
             channel.id,
             channel.spaceId,
+            channel,
           );
           const notifiedIds: string[] = [];
 
@@ -758,6 +778,7 @@ export async function createMessage(input: CreateMessageInput) {
             const resolved = notificationsByUser.get(memberId);
             if (
               resolved &&
+              (!resolved.hidden || ctx.isDirectMention) &&
               shouldIncrementMentionCount(
                 resolved.level,
                 ctx,

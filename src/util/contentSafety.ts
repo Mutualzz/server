@@ -1,3 +1,5 @@
+import { isJxl } from "./jxl/header.ts";
+
 const NCMEC_BASE =
   process.env.NODE_ENV === "production"
     ? "https://report.cybertip.org/ispws"
@@ -16,6 +18,7 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/apng",
   "image/gif",
   "image/webp",
+  "image/jxl",
   "video/mp4",
   "video/webm",
   "audio/mpeg",
@@ -60,6 +63,7 @@ const asciiAt = (buffer: Buffer, start: number, end: number) =>
 
 export const detectMediaType = (buffer: Buffer): string | null => {
   if (startsWithBytes(buffer, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (isJxl(buffer)) return "image/jxl";
   if (startsWithBytes(buffer, [0x89, 0x50, 0x4e, 0x47])) return "image/png";
   if (asciiAt(buffer, 0, 4) === "GIF8") return "image/gif";
   if (startsWithBytes(buffer, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";

@@ -753,6 +753,7 @@ export default class StaffReportsController {
             icon: true,
             banner: true,
             inviteBackground: true,
+            guideBanner: true,
             ownerId: true,
           },
         });

@@ -1,7 +1,9 @@
 import { deleteCache, invalidateCache, setCache } from "@mutualzz/cache";
 import {
   allowLongStatements,
+  channelMemberOverwritesTable,
   channelRecipientsTable,
+  channelRoleOverwritesTable,
   channelsTable,
   db,
 } from "@mutualzz/database";
@@ -14,6 +16,7 @@ import {
   THREAD_CHANNEL_TYPES,
 } from "@mutualzz/types";
 import { deleteThread, loadThread } from "@mutualzz/util/threads";
+import { clearDeletedSystemChannel } from "@mutualzz/util/systemChannel";
 import {
   bucketName,
   canTypeInChannel,
@@ -21,8 +24,8 @@ import {
   emitTypingStart,
   execNormalized,
   execNormalizedMany,
+  fireAndForget,
   fireAndForgetAll,
-  generateHash,
   getChannel,
   getSpaceHydrated,
   isChannelRecipient,
@@ -44,20 +47,45 @@ import {
   validateChannelParamsGet,
   validateChannelParamsUpdate,
   validateChannelQueryDelete,
-  zMultipartCrop,
 } from "@mutualzz/validators";
 import { and, eq, inArray, isNull, max, notInArray, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import sharp, { type Sharp } from "sharp";
+import { DeleteObjectCommand } from "@aws-sdk/client-s3";
 import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  PutObjectCommand,
-} from "@aws-sdk/client-s3";
-import { BitField, channelFlags } from "@mutualzz/bitfield";
+  BitField,
+  channelFlags,
+  type PermissionFlag,
+  permissionFlags,
+} from "@mutualzz/bitfield";
 import { z } from "zod";
+import {
+  assertChannelIcon,
+  storeChannelIcon,
+} from "@mutualzz/rest/util/channelIcon.ts";
 import { findDisplacedChannels } from "@mutualzz/rest/util/channelPositions.ts";
 import { VoiceRemote } from "@mutualzz/gateway";
+import {
+  auditReason,
+  createdAuditChanges,
+  deletedAuditChanges,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+
+const CHANNEL_AUDIT_KEYS = [
+  "name",
+  "type",
+  "topic",
+  "nsfw",
+  "rateLimitPerUser",
+  "parentId",
+  "icon",
+] as const;
+
+const channelAuditView = (channel: APIChannel) => ({
+  ...channel,
+  icon: channel.iconEmojiId ?? channel.iconEmojiName ?? channel.icon ?? null,
+});
 
 async function assertParentInSpace(parentId: string, spaceId: string) {
   const parent = await getChannel(parentId);
@@ -115,8 +143,15 @@ export default class ChannelsController {
     try {
       const { user } = req;
 
-      const { name, parentId, spaceId, ...rest } =
-        validateChannelBodyCreate.parse(req.body);
+      const {
+        name,
+        parentId,
+        spaceId,
+        iconEmojiId,
+        iconEmojiName,
+        private: isPrivate = false,
+        ...rest
+      } = validateChannelBodyCreate.parse(req.body);
 
       const type = parseInt(rest.type);
 
@@ -143,21 +178,30 @@ export default class ChannelsController {
       if (!space)
         throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
-      if (parentId) {
-        await assertParentInSpace(parentId, space.id);
-        await requireChannelPermissions({
-          userId: user.id,
-          channelId: parentId,
-          needed: ["ManageChannels"],
-        });
-      } else
-        await requireSpacePermissions({
-          spaceId,
-          userId: user.id,
-          needed: ["ManageChannels"],
-        });
+      const needed: PermissionFlag[] = isPrivate
+        ? ["ManageChannels", "ManageRoles"]
+        : ["ManageChannels"];
+      if (parentId) await assertParentInSpace(parentId, space.id);
+      const { permissions } = parentId
+        ? await requireChannelPermissions({
+            userId: user.id,
+            channelId: parentId,
+            needed,
+          })
+        : await requireSpacePermissions({ spaceId, userId: user.id, needed });
+      const keepsCreatorAccess =
+        String(space.ownerId) !== String(user.id) &&
+        !permissions.has("Administrator") &&
+        permissions.has("ViewChannel");
 
       const iconFile = imageFileValidator.optional().parse(req.file);
+      await assertChannelIcon({
+        channelType: type,
+        spaceId: space.id,
+        hasImage: !!iconFile,
+        iconEmojiId,
+        iconEmojiName,
+      });
 
       const flags = BitField.fromBits(channelFlags, 0n);
 
@@ -167,68 +211,17 @@ export default class ChannelsController {
         spaceId: BigInt(space.id),
         name,
         parentId: parentId == null ? null : BigInt(parentId),
+        iconEmojiId: iconEmojiId ? BigInt(iconEmojiId) : null,
+        iconEmojiName: iconEmojiName ?? null,
       };
 
       if (iconFile) {
-        const isGif = iconFile.mimetype === "image/gif";
-        let buffer: Buffer | Uint8Array = iconFile.buffer;
-
-        let iconSharp: Sharp;
-        if (isGif) {
-          iconSharp = sharp(buffer, {
-            animated: true,
-          });
-
-          const crop = zMultipartCrop
-            .optional()
-            .parse(req.body.crop || undefined);
-          if (crop) {
-            iconSharp = iconSharp.extract({
-              left: crop.x,
-              top: crop.y,
-              width: crop.width,
-              height: crop.height,
-            });
-
-            buffer = await iconSharp.toBuffer();
-          }
-        }
-
         if (req.body.rounded === "true") flags.add("RoundedIcon");
-
-        const iconHash = generateHash(
-          buffer,
-          iconFile.mimetype.includes("gif"),
+        channelValues.icon = await storeChannelIcon(
+          channelValues.id,
+          iconFile,
+          req.body.crop,
         );
-
-        let existingIcon = null;
-        const storedExt = isGif ? "gif" : "png";
-
-        try {
-          const { Body } = await s3Client.send(
-            new GetObjectCommand({
-              Bucket: bucketName,
-              Key: `icons/channels/${channelValues.id}/${iconHash}.${storedExt}`,
-            }),
-          );
-
-          existingIcon = Body;
-        } catch {
-          // Ignore
-        }
-
-        if (!existingIcon) {
-          await s3Client.send(
-            new PutObjectCommand({
-              Bucket: bucketName,
-              Body: buffer,
-              Key: `icons/channels/${channelValues.id}/${iconHash}.${storedExt}`,
-              ContentType: isGif ? "image/gif" : "image/png",
-            }),
-          );
-        }
-
-        channelValues.icon = iconHash;
       }
 
       const created = await execNormalized<APIChannel | null>(
@@ -256,22 +249,46 @@ export default class ChannelsController {
           channelValues.position = (positionBase ?? -1) + 1;
           channelValues.flags = flags.bits;
 
-          return await tx
+          const inserted = await tx
             .insert(channelsTable)
             .values(channelValues)
             .returning()
             .then((res) => (res.length ? res[0] : null));
+
+          if (inserted && isPrivate) {
+            const overwriteChannel = {
+              channelId: inserted.id,
+              spaceId: BigInt(space.id),
+            };
+            await tx.insert(channelRoleOverwritesTable).values({
+              ...overwriteChannel,
+              roleId: BigInt(space.id),
+              deny: permissionFlags.ViewChannel,
+            });
+            if (keepsCreatorAccess)
+              await tx.insert(channelMemberOverwritesTable).values({
+                ...overwriteChannel,
+                userId: BigInt(user.id),
+                allow: permissionFlags.ViewChannel,
+              });
+          }
+
+          return inserted;
         }),
       );
 
       const channel = await (async () => {
         if (!created) return null;
+        const overwrites = isPrivate
+          ? ((await getChannel(created.id))?.overwrites ?? [])
+          : [];
         return created.parentId
           ? {
               ...created,
+              overwrites,
               parent: await getChannel(created.parentId),
             }
-          : created;
+          : { ...created, overwrites };
       })();
 
       if (!channel)
@@ -279,6 +296,20 @@ export default class ChannelsController {
           HttpStatusCode.InternalServerError,
           "Failed to create channel",
         );
+
+      if (channel.spaceId)
+        recordSpaceAudit({
+          spaceId: channel.spaceId,
+          actorId: user.id,
+          action: "channel.create",
+          targetId: channel.id,
+          changes: createdAuditChanges(
+            channelAuditView(channel),
+            CHANNEL_AUDIT_KEYS,
+          ),
+          metadata: { name: channel.name },
+          reason: auditReason(req),
+        });
 
       res.status(HttpStatusCode.Created).json(channel);
 
@@ -356,59 +387,8 @@ export default class ChannelsController {
           icon = null;
           flags.remove("RoundedIcon");
         } else if (iconFile) {
-          const isGif = iconFile.mimetype === "image/gif";
-          let buffer: Buffer | Uint8Array = iconFile.buffer;
-
-          if (isGif) {
-            let iconSharp = sharp(buffer, { animated: true });
-
-            const crop = zMultipartCrop
-              .optional()
-              .parse(req.body.crop || undefined);
-            if (crop) {
-              iconSharp = iconSharp.extract({
-                left: crop.x,
-                top: crop.y,
-                width: crop.width,
-                height: crop.height,
-              });
-              buffer = await iconSharp.toBuffer();
-            }
-          }
-
           if (req.body.rounded === "true") flags.add("RoundedIcon");
-
-          const iconHash = generateHash(
-            buffer,
-            iconFile.mimetype.includes("gif"),
-          );
-          const storedExt = isGif ? "gif" : "png";
-
-          let existingIcon = null;
-          try {
-            const { Body } = await s3Client.send(
-              new GetObjectCommand({
-                Bucket: bucketName,
-                Key: `icons/channels/${channel.id}/${iconHash}.${storedExt}`,
-              }),
-            );
-            existingIcon = Body;
-          } catch {
-            // ignore
-          }
-
-          if (!existingIcon) {
-            await s3Client.send(
-              new PutObjectCommand({
-                Bucket: bucketName,
-                Body: buffer,
-                Key: `icons/channels/${channel.id}/${iconHash}.${storedExt}`,
-                ContentType: isGif ? "image/gif" : "image/png",
-              }),
-            );
-          }
-
-          icon = iconHash;
+          icon = await storeChannelIcon(channel.id, iconFile, req.body.crop);
         }
 
         const updatedChannel = await execNormalized<APIChannel | null>(
@@ -463,8 +443,26 @@ export default class ChannelsController {
           needed: ["ManageChannels"],
         });
 
-      const { name, topic, nsfw, rateLimitPerUser, parentId, position } =
-        validateChannelBodyUpdate.parse(req.body);
+      const {
+        name,
+        topic,
+        nsfw,
+        rateLimitPerUser,
+        parentId,
+        position,
+        iconEmojiId,
+        iconEmojiName,
+        removeIcon,
+      } = validateChannelBodyUpdate.parse(req.body);
+
+      const iconFile = imageFileValidator.optional().parse(req.file);
+      await assertChannelIcon({
+        channelType: channel.type,
+        spaceId: String(channel.spaceId ?? ""),
+        hasImage: !!iconFile,
+        iconEmojiId,
+        iconEmojiName,
+      });
 
       if (nsfw && !channel.nsfw) await assertCanMarkNsfw(user.id);
       assertNsfwUnlockAllowed("channel", nsfw, channel);
@@ -481,10 +479,25 @@ export default class ChannelsController {
             ? null
             : BigInt(parentId);
 
+      const iconChanges: Partial<typeof channelsTable.$inferInsert> = {};
+      if (iconFile || iconEmojiId || iconEmojiName || removeIcon) {
+        const flags = BitField.fromBits(channelFlags, BigInt(channel.flags));
+        flags.remove("RoundedIcon");
+        if (iconFile && req.body.rounded === "true") flags.add("RoundedIcon");
+
+        iconChanges.flags = flags.bits;
+        iconChanges.icon = iconFile
+          ? await storeChannelIcon(channel.id, iconFile, req.body.crop)
+          : null;
+        iconChanges.iconEmojiId = iconEmojiId ? BigInt(iconEmojiId) : null;
+        iconChanges.iconEmojiName = iconEmojiName ?? null;
+      }
+
       const updatedChannel = await execNormalized<APIChannel | null>(
         db
           .update(channelsTable)
           .set({
+            ...iconChanges,
             name: name ?? channel.name,
             topic: topic ?? channel.topic,
             nsfw: nsfw ?? channel.nsfw,
@@ -506,6 +519,21 @@ export default class ChannelsController {
       await deleteCache("channel", channel.id);
 
       const eventChannel = (await getChannel(channel.id)) ?? updatedChannel;
+
+      if (channel.spaceId)
+        recordSpaceAudit({
+          spaceId: channel.spaceId,
+          actorId: user.id,
+          action: "channel.update",
+          targetId: channel.id,
+          changes: diffAuditChanges(
+            channelAuditView(channel),
+            channelAuditView(updatedChannel),
+            CHANNEL_AUDIT_KEYS,
+          ),
+          metadata: { name: updatedChannel.name },
+          reason: auditReason(req),
+        });
 
       res.status(HttpStatusCode.Success).json(updatedChannel);
 
@@ -558,6 +586,7 @@ export default class ChannelsController {
       });
 
       const displacedIds: string[] = [];
+      const previousChannels = new Map<string, APIChannel>();
 
       const newChannels: APIChannel[] = await db.transaction(async (tx) => {
         const updated: APIChannel[] = [];
@@ -591,6 +620,7 @@ export default class ChannelsController {
             await assertParentInSpace(chBody.parentId, spaceId);
 
           resolved.push({ chBody, channel });
+          previousChannels.set(String(channel.id), channel);
         }
 
         if (
@@ -715,6 +745,22 @@ export default class ChannelsController {
         await Promise.all(changedIds.map((channelId) => getChannel(channelId)))
       ).filter((channel) => channel !== null);
 
+      const bulkReason = auditReason(req);
+      for (const newChannel of newChannels)
+        recordSpaceAudit({
+          spaceId: space.id,
+          actorId: user.id,
+          action: "channel.update",
+          targetId: newChannel.id,
+          changes: diffAuditChanges(
+            previousChannels.get(String(newChannel.id)),
+            newChannel,
+            CHANNEL_AUDIT_KEYS,
+          ),
+          metadata: { name: newChannel.name },
+          reason: bulkReason,
+        });
+
       res.status(HttpStatusCode.Success).json(newChannels);
 
       fireAndForgetAll([
@@ -777,6 +823,19 @@ export default class ChannelsController {
 
       if (isThreadChannelType(channel.type)) {
         await deleteThread(channel);
+        if (channel.spaceId)
+          recordSpaceAudit({
+            spaceId: channel.spaceId,
+            actorId: user.id,
+            action: "channel.delete",
+            targetId: channel.id,
+            changes: deletedAuditChanges(
+              channelAuditView(channel),
+              CHANNEL_AUDIT_KEYS,
+            ),
+            metadata: { name: channel.name, thread: true },
+            reason: auditReason(req),
+          });
         res.status(HttpStatusCode.Success).json({
           id: channel.id,
           spaceId: channel.spaceId,
@@ -831,6 +890,33 @@ export default class ChannelsController {
 
         return [...deletedChildren, deletedParent];
       });
+
+      if (channel.spaceId) {
+        const deleteReason = auditReason(req);
+        for (const deletedChannel of deletedChannels)
+          recordSpaceAudit({
+            spaceId: channel.spaceId,
+            actorId: user.id,
+            action: "channel.delete",
+            targetId: deletedChannel.id,
+            changes: deletedAuditChanges(
+              channelAuditView(deletedChannel),
+              CHANNEL_AUDIT_KEYS,
+            ),
+            metadata: { name: deletedChannel.name },
+            reason: deleteReason,
+          });
+
+        const spaceIdOfChannel = channel.spaceId;
+        fireAndForget(
+          () =>
+            clearDeletedSystemChannel(
+              spaceIdOfChannel,
+              deletedChannels.map((deletedChannel) => deletedChannel.id),
+            ),
+          { label: "space:clearDeletedSystemChannel" },
+        );
+      }
 
       if (parentOnly === false && channel.type === ChannelType.Category) {
         res.status(HttpStatusCode.Success).json(

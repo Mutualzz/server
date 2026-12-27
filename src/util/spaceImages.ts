@@ -3,7 +3,25 @@ import sharp, { type Sharp } from "sharp";
 import { generateHash } from "./Common.ts";
 import { bucketName, s3Client } from "./S3.ts";
 
-export type SpaceImageKind = "icon" | "banner" | "inviteBackground";
+export type SpaceImageKind =
+  | "icon"
+  | "banner"
+  | "inviteBackground"
+  | "guideBanner"
+  | "guideResource"
+  | "eventCover";
+
+export type SpaceColumnImageKind = Exclude<
+  SpaceImageKind,
+  "guideResource" | "eventCover"
+>;
+
+export const SPACE_COLUMN_IMAGE_KINDS: SpaceColumnImageKind[] = [
+  "icon",
+  "banner",
+  "inviteBackground",
+  "guideBanner",
+];
 
 interface SpaceImageCrop {
   x: number;
@@ -21,6 +39,9 @@ const SPACE_IMAGE_FOLDERS: Record<SpaceImageKind, string> = {
   icon: "icons",
   banner: "banners",
   inviteBackground: "invite-backgrounds",
+  guideBanner: "guide-banners",
+  guideResource: "guide-resources",
+  eventCover: "event-covers",
 };
 
 const SPACE_IMAGE_MAX_SIZES: Record<
@@ -29,12 +50,18 @@ const SPACE_IMAGE_MAX_SIZES: Record<
 > = {
   banner: { width: 1920, height: 1080 },
   inviteBackground: { width: 1920, height: 1080 },
+  guideBanner: { width: 1920, height: 1080 },
+  guideResource: { width: 1280, height: 720 },
+  eventCover: { width: 1280, height: 720 },
 };
 
 const ANIMATED_EXTENSIONS: Record<SpaceImageKind, "gif" | "webp"> = {
   icon: "gif",
   banner: "webp",
   inviteBackground: "webp",
+  guideBanner: "webp",
+  guideResource: "webp",
+  eventCover: "webp",
 };
 
 export const spaceImageExtension = (kind: SpaceImageKind, hash: string) =>

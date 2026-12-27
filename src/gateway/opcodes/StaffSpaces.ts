@@ -460,6 +460,7 @@ export async function onStaffSpaceDelete(
         icon: true,
         banner: true,
         inviteBackground: true,
+        guideBanner: true,
         name: true,
       },
       where: eq(spacesTable.id, BigInt(spaceId)),

@@ -8,12 +8,16 @@ export interface PushAuthorAvatar {
   };
 }
 
-export function buildAuthorAvatarUrl(
-  author: PushAuthorAvatar,
-): string | undefined {
+export function buildCdnUrl(path: string): string | undefined {
   const cdnBase = process.env.CDN_URL?.trim();
   if (!cdnBase) return undefined;
 
+  return `${cdnBase.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+}
+
+export function buildAuthorAvatarUrl(
+  author: PushAuthorAvatar,
+): string | undefined {
   const path = author.avatar
     ? CDNRoutes.userAvatar(
         author.id,
@@ -29,7 +33,5 @@ export function buildAuthorAvatarUrl(
         ImageFormat.PNG,
       );
 
-  const base = cdnBase.replace(/\/+$/, "");
-  const normalizedPath = path.replace(/^\/+/, "");
-  return `${base}/${normalizedPath}`;
+  return buildCdnUrl(path);
 }

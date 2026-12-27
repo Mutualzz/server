@@ -8,7 +8,6 @@ import {
   userProfileVersionsTable,
 } from "@mutualzz/database";
 import type {
-  APIMobileProfileBlock,
   APIProfileBlock,
   APIProfileMusic,
   APIProfileMusicSearchTrack,
@@ -115,11 +114,8 @@ const migrateProfileMusic = async (
   return { music: toProfileMusicFromItunesTrack(match), changed: true };
 };
 
-const migrateBlocks = async <
-  Block extends APIProfileBlock | APIMobileProfileBlock,
->(
+const migrateBlocks = async <Block extends APIProfileBlock>(
   blocks: Block[] | null | undefined,
-  copyTopLevelFields: boolean,
 ): Promise<{ blocks: Block[] | null | undefined; changed: boolean }> => {
   if (!blocks) return { blocks, changed: false };
   let changed = false;
@@ -158,8 +154,8 @@ const migrateBlocks = async <
       artists: null,
       image: null,
       audioHash: null,
-      previewUrl: copyTopLevelFields ? (track.previewUrl ?? null) : null,
-      trackUrl: copyTopLevelFields ? track.trackUrl : null,
+      previewUrl: null,
+      trackUrl: null,
     });
   }
   return { blocks: next, changed };
@@ -169,9 +165,8 @@ const migrateProfiles = async () => {
   const profiles = await db.select().from(userProfilesTable);
   for (const profile of profiles) {
     const music = await migrateProfileMusic(profile.profileMusic);
-    const blocks = await migrateBlocks(profile.blocks, false);
-    const mobileBlocks = await migrateBlocks(profile.mobileBlocks, true);
-    if (!music.changed && !blocks.changed && !mobileBlocks.changed) continue;
+    const blocks = await migrateBlocks(profile.blocks);
+    if (!music.changed && !blocks.changed) continue;
     stats.profiles += 1;
     console.log(`profile ${profile.userId}: needs migration`);
     if (!apply) continue;
@@ -180,7 +175,6 @@ const migrateProfiles = async () => {
       .set({
         profileMusic: music.music ?? null,
         blocks: blocks.blocks ?? [],
-        mobileBlocks: mobileBlocks.blocks ?? [],
       })
       .where(eq(userProfilesTable.userId, profile.userId));
   }
@@ -191,9 +185,8 @@ const migrateVersions = async () => {
   for (const version of versions) {
     const snapshot = version.snapshot as APIUserProfileSnapshot;
     const music = await migrateProfileMusic(snapshot.profileMusic);
-    const blocks = await migrateBlocks(snapshot.blocks, false);
-    const mobileBlocks = await migrateBlocks(snapshot.mobileBlocks, true);
-    if (!music.changed && !blocks.changed && !mobileBlocks.changed) continue;
+    const blocks = await migrateBlocks(snapshot.blocks);
+    if (!music.changed && !blocks.changed) continue;
     stats.versions += 1;
     console.log(`version ${version.id}: needs migration`);
     if (!apply) continue;
@@ -204,7 +197,6 @@ const migrateVersions = async () => {
           ...snapshot,
           profileMusic: music.music ?? null,
           blocks: blocks.blocks ?? [],
-          mobileBlocks: mobileBlocks.blocks ?? [],
         },
       })
       .where(eq(userProfileVersionsTable.id, version.id));

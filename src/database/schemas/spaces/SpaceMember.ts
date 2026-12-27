@@ -47,6 +47,8 @@ export const spaceMembersTable = pgTable(
       .notNull()
       .default(sql`0`),
 
+    timeoutUntil: timestamp({ withTimezone: true, mode: "date" }),
+
     joinedAt: timestamp({ withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),

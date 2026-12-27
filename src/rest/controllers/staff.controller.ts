@@ -138,7 +138,7 @@ export default class StaffController {
         throw new HttpException(HttpStatusCode.NotFound, "User not found");
 
       const seen = await db.query.usersTable.findFirst({
-        columns: { lastSeenAt: true },
+        columns: { lastSeenAt: true, ageVerifiedAt: true },
         where: eq(usersTable.id, BigInt(user.id)),
       });
 
@@ -147,9 +147,21 @@ export default class StaffController {
         hasExemptUserFlag(user.flags),
       );
 
-      res
-        .status(HttpStatusCode.Success)
-        .json({ ...user, lastSeenAt: seen?.lastSeenAt ?? null, uploadQuota });
+      const {
+        ageVerificationRef: _ageVerificationRef,
+        ageVerificationProvider: _ageVerificationProvider,
+        ...staffUser
+      } = user as APIPrivateUser & {
+        ageVerificationRef?: string | null;
+        ageVerificationProvider?: string | null;
+      };
+
+      res.status(HttpStatusCode.Success).json({
+        ...staffUser,
+        lastSeenAt: seen?.lastSeenAt ?? null,
+        ageVerifiedAt: seen?.ageVerifiedAt ?? null,
+        uploadQuota,
+      });
     } catch (err) {
       next(err);
     }

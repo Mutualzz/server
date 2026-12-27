@@ -1,3 +1,4 @@
+import { withMinecraftPermissions } from "@mutualzz/bitfield";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { db, rolesTable, spaceMemberRolesTable } from "@mutualzz/database";
 import { and, eq } from "drizzle-orm";
@@ -91,7 +92,7 @@ export const assertNoPermissionEscalation = (
 ) => {
   if (actorIsOwner || actorIsAdmin) return;
 
-  if ((newRoleBits & ~actorBits) !== 0n)
+  if ((newRoleBits & ~withMinecraftPermissions(actorBits)) !== 0n)
     throw new HttpException(
       HttpStatusCode.Forbidden,
       "Cannot grant bitfield you do not have",

@@ -1057,6 +1057,125 @@
       "when": 1797425865851,
       "tag": "0150_common_big_bertha",
       "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797662234152,
+      "tag": "0151_foamy_nuke",
+      "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1797763693261,
+      "tag": "0152_old_santa_claus",
+      "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1797808572407,
+      "tag": "0153_lucky_christian_walker",
+      "breakpoints": true
+    },
+    {
+      "idx": 154,
+      "version": "7",
+      "when": 1797948731197,
+      "tag": "0154_reflective_black_crow",
+      "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1797952823208,
+      "tag": "0155_vengeful_tomas",
+      "breakpoints": true
+    },
+    {
+      "idx": 156,
+      "version": "7",
+      "when": 1797955728616,
+      "tag": "0156_true_mattie_franklin",
+      "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1798080010269,
+      "tag": "0157_small_nico_minoru",
+      "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1798141050393,
+      "tag": "0158_left_stardust",
+      "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1798168648318,
+      "tag": "0159_normal_nekra",
+      "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1798174307646,
+      "tag": "0160_fantastic_logan",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1798175849004,
+      "tag": "0161_fantastic_thor_girl",
+      "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1798285278315,
+      "tag": "0162_great_maverick",
+      "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1798285329797,
+      "tag": "0163_elite_wasp",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1798336190144,
+      "tag": "0164_flaky_ironclad",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1798349860762,
+      "tag": "0165_thick_edwin_jarvis",
+      "breakpoints": true
+    },
+    {
+      "idx": 166,
+      "version": "7",
+      "when": 1798352006571,
+      "tag": "0166_previous_rawhide_kid",
+      "breakpoints": true
+    },
+    {
+      "idx": 167,
+      "version": "7",
+      "when": 1798396720983,
+      "tag": "0167_hard_stardust",
+      "breakpoints": true
     }
   ],
   "version": "7"

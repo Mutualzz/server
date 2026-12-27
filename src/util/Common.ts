@@ -833,7 +833,7 @@ export const buildEmbed = async (
 };
 
 const appUrlPattern =
-  /^https:\/\/mutualzz\.com\/(?:spaces\/\d+(?:\/\d+){0,2}|@me\/\d+\/\d+|feed\/posts\/\d+|changelogs\/\d+|users\/[A-Za-z0-9._%]+\/?(?:\?spaceId=\d+)?)\/?$/;
+  /^https:\/\/mutualzz\.com\/(?:spaces\/\d+(?:\/\d+){0,2}|@me\/\d+\/\d+|feed\/posts\/\d+|changelogs\/\d+|events\/\d+\/\d+|users\/[A-Za-z0-9._%]+\/?(?:\?spaceId=\d+)?)\/?$/;
 
 const inviteUrlPattern =
   /^https?:\/\/(?:www\.)?mutualzz\.com\/invite\/[A-Za-z0-9_-]{3,}\/?$/i;

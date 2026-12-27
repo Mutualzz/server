@@ -39,6 +39,8 @@ export const channelsTable = pgTable(
     ),
 
     icon: text(),
+    iconEmojiId: bigint({ mode: "bigint" }),
+    iconEmojiName: text(),
 
     nsfw: boolean().notNull().default(false),
 

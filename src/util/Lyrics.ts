@@ -1,6 +1,7 @@
 import { redis } from "./Redis";
+import { type LyricsCandidate, pickSyncedLyrics } from "./lyricsMatch";
 
-const LRCLIB_URL = "https://lrclib.net/api/get";
+const LRCLIB_URL = "https://lrclib.net/api";
 const USER_AGENT = "Mutualzz (https://mutualzz.com)";
 const FOUND_TTL_SEC = 7 * 24 * 60 * 60;
 const NOT_FOUND_TTL_SEC = 6 * 60 * 60;
@@ -39,25 +40,21 @@ export function parseLrc(source: string): LyricLine[] {
 }
 
 const cacheKey = (trackName: string, artistName: string, durationSec: number) =>
-  `lyrics:v1:${artistName.trim().toLowerCase()}|${trackName.trim().toLowerCase()}|${durationSec}`;
+  `lyrics:v2:${artistName.trim().toLowerCase()}|${trackName.trim().toLowerCase()}|${durationSec}`;
 
 const inFlight = new Map<string, Promise<LyricsResult | null>>();
 
-async function fetchFromLrclib(
-  trackName: string,
-  artistName: string,
-  durationSec: number,
-): Promise<{ result: LyricsResult | null; ttlSec: number } | null> {
-  const params = new URLSearchParams({
-    track_name: trackName,
-    artist_name: artistName,
-    duration: String(durationSec),
-  });
-
-  const response = await fetch(`${LRCLIB_URL}?${params}`, {
-    headers: { "User-Agent": USER_AGENT },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
+async function requestLrclib(
+  path: string,
+  params: Record<string, string>,
+): Promise<Response | null> {
+  const response = await fetch(
+    `${LRCLIB_URL}/${path}?${new URLSearchParams(params)}`,
+    {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    },
+  );
 
   if (response.status === 429 || response.status === 503) {
     const retryAfterSec = Number(response.headers.get("Retry-After")) || 60;
@@ -65,26 +62,51 @@ async function fetchFromLrclib(
 
     return null;
   }
-  if (response.status === 404) {
-    return {
-      result: { instrumental: false, lines: null },
-      ttlSec: NOT_FOUND_TTL_SEC,
+  return response;
+}
+
+async function fetchFromLrclib(
+  trackName: string,
+  artistName: string,
+  durationSec: number,
+): Promise<{ result: LyricsResult; ttlSec: number } | null> {
+  const names = { track_name: trackName, artist_name: artistName };
+  const exact = await requestLrclib("get", {
+    ...names,
+    duration: String(durationSec),
+  });
+  if (!exact || (!exact.ok && exact.status !== 404)) return null;
+
+  if (exact.ok) {
+    const body = (await exact.json()) as {
+      instrumental?: boolean;
+      syncedLyrics?: string | null;
     };
+    const lines = body.syncedLyrics ? parseLrc(body.syncedLyrics) : [];
+    if (lines.length > 0 || body.instrumental) {
+      return {
+        result: {
+          instrumental: Boolean(body.instrumental),
+          lines: lines.length > 0 ? lines : null,
+        },
+        ttlSec: FOUND_TTL_SEC,
+      };
+    }
   }
-  if (!response.ok) return null;
 
-  const body = (await response.json()) as {
-    instrumental?: boolean;
-    syncedLyrics?: string | null;
-  };
+  const search = await requestLrclib("search", names);
+  if (!search?.ok) return null;
 
-  const lines = body.syncedLyrics ? parseLrc(body.syncedLyrics) : [];
+  const syncedLyrics = pickSyncedLyrics(
+    (await search.json()) as LyricsCandidate[],
+    trackName,
+    artistName,
+    durationSec,
+  );
+  const lines = syncedLyrics ? parseLrc(syncedLyrics) : [];
   return {
-    result: {
-      instrumental: Boolean(body.instrumental),
-      lines: lines.length > 0 ? lines : null,
-    },
-    ttlSec: FOUND_TTL_SEC,
+    result: { instrumental: false, lines: lines.length > 0 ? lines : null },
+    ttlSec: lines.length > 0 ? FOUND_TTL_SEC : NOT_FOUND_TTL_SEC,
   };
 }
 

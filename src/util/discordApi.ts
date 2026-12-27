@@ -300,6 +300,94 @@ export function isDiscordChannelPrivate(
   );
 }
 
+export interface ImportedOverwrite {
+  roleId: bigint;
+  allow: bigint;
+  deny: bigint;
+}
+
+export function importedOverwrites(
+  channel: DiscordGuildChannel,
+  roleIds: ReadonlyMap<string, bigint>,
+): ImportedOverwrite[] {
+  return (channel.permission_overwrites ?? []).flatMap((overwrite) => {
+    const roleId = roleIds.get(overwrite.id);
+    if (overwrite.type !== OverwriteType.Role || roleId === undefined)
+      return [];
+
+    const allow = mapDiscordPermissions(overwrite.allow);
+    const deny = mapDiscordPermissions(overwrite.deny);
+    return allow === 0n && deny === 0n ? [] : [{ roleId, allow, deny }];
+  });
+}
+
+export function overwritesMatch(
+  channelOverwrites: ImportedOverwrite[],
+  categoryOverwrites: ImportedOverwrite[],
+) {
+  if (channelOverwrites.length !== categoryOverwrites.length) return false;
+  const categoryByRole = new Map(
+    categoryOverwrites.map((overwrite) => [overwrite.roleId, overwrite]),
+  );
+  return channelOverwrites.every(({ roleId, allow, deny }) => {
+    const inherited = categoryByRole.get(roleId);
+    return inherited?.allow === allow && inherited.deny === deny;
+  });
+}
+
+export function overwritesIgnoringCategory(
+  channelOverwrites: ImportedOverwrite[],
+  categoryOverwrites: ImportedOverwrite[],
+  roles: ImportedOverwrite[],
+  everyoneRoleId: bigint,
+): ImportedOverwrite[] {
+  const detached = new Map(
+    channelOverwrites.map((overwrite) => [overwrite.roleId, { ...overwrite }]),
+  );
+  const channelBits = (roleId: bigint) => {
+    const overwrite = detached.get(roleId);
+    return overwrite ? overwrite.allow | overwrite.deny : 0n;
+  };
+  const everyoneBits = channelBits(everyoneRoleId);
+  const inheritedBits = categoryOverwrites.reduce(
+    (bits, { roleId, allow, deny }) =>
+      bits | ((allow | deny) & ~channelBits(roleId)),
+    0n,
+  );
+  const resetBits = inheritedBits & ~everyoneBits;
+  if (resetBits === 0n) return channelOverwrites;
+
+  const everyone = roles.find((role) => role.roleId === everyoneRoleId);
+  const everyoneBase = (everyone?.allow ?? 0n) & ~(everyone?.deny ?? 0n);
+  const otherRoles = roles.filter((role) => role.roleId !== everyoneRoleId);
+  const deniedBits = [...channelOverwrites, ...roles].reduce(
+    (bits, { deny }) => bits | deny,
+    0n,
+  );
+
+  const addBits = (roleId: bigint, allow: bigint, deny: bigint) => {
+    if (allow === 0n && deny === 0n) return;
+    const current = detached.get(roleId) ?? { roleId, allow: 0n, deny: 0n };
+    detached.set(roleId, {
+      roleId,
+      allow: current.allow | allow,
+      deny: current.deny | deny,
+    });
+  };
+
+  for (const { roleId, allow, deny } of otherRoles) {
+    const openBits = resetBits & ~channelBits(roleId);
+    addBits(
+      roleId,
+      openBits & allow & ~everyoneBase & ~deniedBits,
+      openBits & deny & everyoneBase,
+    );
+  }
+  addBits(everyoneRoleId, resetBits & everyoneBase, resetBits & ~everyoneBase);
+
+  return [...detached.values()];
+}
+
 export function discordGuildIconUrl(guild: DiscordGuild, size = 128) {
   if (!guild.icon) return null;
   const extension = guild.icon.startsWith("a_") ? "gif" : "png";

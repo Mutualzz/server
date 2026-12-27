@@ -54,7 +54,25 @@ import {
 } from "@mutualzz/rest/util";
 import { getCache, invalidateCache } from "@mutualzz/cache";
 import { permissionFlags } from "@mutualzz/bitfield";
+import {
+  auditReason,
+  createdAuditChanges,
+  deletedAuditChanges,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
 import { loadSpaceMembers, nameMatches, VoiceRemote } from "@mutualzz/gateway";
+
+const ROLE_AUDIT_KEYS = [
+  "name",
+  "color",
+  "style",
+  "position",
+  "mentionable",
+  "hoist",
+  "allow",
+  "deny",
+] as const;
 
 export default class RolesController {
   static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -275,6 +293,15 @@ export default class RolesController {
           "Failed to create role",
         );
 
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "role.create",
+        targetId: newRole.id,
+        changes: createdAuditChanges(newRole, ROLE_AUDIT_KEYS),
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Success).json(newRole);
 
       fireAndForgetAll([
@@ -374,6 +401,16 @@ export default class RolesController {
           ),
         )
         .execute();
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "role.delete",
+        targetId: role.id,
+        changes: deletedAuditChanges(role, ROLE_AUDIT_KEYS),
+        metadata: { name: role.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json({
         id: role.id,
@@ -545,6 +582,16 @@ export default class RolesController {
           "Failed to update role",
         );
 
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "role.update",
+        targetId: updatedRole.id,
+        changes: diffAuditChanges(role, updatedRole, ROLE_AUDIT_KEYS),
+        metadata: { name: updatedRole.name },
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Success).json(updatedRole);
 
       fireAndForgetAll([
@@ -674,6 +721,7 @@ export default class RolesController {
   }
 
   private static async saveRoleIcon(
+    req: Request,
     res: Response,
     spaceId: string,
     role: APIRole,
@@ -696,6 +744,16 @@ export default class RolesController {
         HttpStatusCode.InternalServerError,
         "Failed to update role icon",
       );
+
+    recordSpaceAudit({
+      spaceId,
+      actorId: req.user.id,
+      action: "role.update",
+      targetId: updatedRole.id,
+      changes: diffAuditChanges(role, updatedRole, ["icon", "unicodeEmoji"]),
+      metadata: { name: updatedRole.name },
+      reason: auditReason(req),
+    });
 
     res.status(HttpStatusCode.Success).json(updatedRole);
 
@@ -761,7 +819,7 @@ export default class RolesController {
         }
 
         const icon = await RolesController.storeRoleIcon(roleId, buffer, isGif);
-        await RolesController.saveRoleIcon(res, spaceId, role, {
+        await RolesController.saveRoleIcon(req, res, spaceId, role, {
           icon,
           unicodeEmoji: null,
         });
@@ -771,7 +829,7 @@ export default class RolesController {
       const body = validateRoleIcon.parse(req.body);
 
       if ("unicodeEmoji" in body) {
-        await RolesController.saveRoleIcon(res, spaceId, role, {
+        await RolesController.saveRoleIcon(req, res, spaceId, role, {
           icon: null,
           unicodeEmoji: body.unicodeEmoji,
         });
@@ -817,7 +875,7 @@ export default class RolesController {
         emojiBuffer,
         isGif,
       );
-      await RolesController.saveRoleIcon(res, spaceId, role, {
+      await RolesController.saveRoleIcon(req, res, spaceId, role, {
         icon,
         unicodeEmoji: null,
       });
@@ -830,7 +888,7 @@ export default class RolesController {
     try {
       const { space, role } = await RolesController.loadIconEditableRole(req);
 
-      await RolesController.saveRoleIcon(res, String(space.id), role, {
+      await RolesController.saveRoleIcon(req, res, String(space.id), role, {
         icon: null,
         unicodeEmoji: null,
       });

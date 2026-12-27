@@ -34,6 +34,12 @@ import {
 import { and, eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
+  auditReason,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+
+import {
   assertFontIdsUsable,
   collectFontIds,
 } from "../../../util/fontRefAccess.ts";
@@ -47,6 +53,18 @@ import {
   handOverTheme,
   notifyThemeChanged,
 } from "../../../util/themeSharing.ts";
+
+const THEME_AUDIT_KEYS = [
+  "name",
+  "description",
+  "type",
+  "style",
+  "adaptive",
+  "colors",
+  "typography",
+  "backgroundImage",
+  "wallpaper",
+] as const;
 
 export default class SpaceThemesController {
   static async getAll(req: Request, res: Response, next: NextFunction) {
@@ -111,6 +129,15 @@ export default class SpaceThemesController {
         author: toPublicUser(user),
         spaceId,
       };
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "theme.create",
+        targetId: newTheme.id,
+        metadata: { name: newTheme.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Created).json(newTheme);
 
@@ -192,6 +219,16 @@ export default class SpaceThemesController {
         author: theme.author || user,
         spaceId,
       };
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "theme.update",
+        targetId: theme.id,
+        changes: diffAuditChanges(theme, updatedTheme, THEME_AUDIT_KEYS),
+        metadata: { name: updatedTheme.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json(updatedTheme);
 
@@ -288,6 +325,15 @@ export default class SpaceThemesController {
         });
       }
 
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "theme.delete",
+        targetId: theme.id,
+        metadata: { name: theme.name },
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Success).send({
         id: theme.id,
       });
@@ -365,6 +411,16 @@ export default class SpaceThemesController {
         author: theme.author || user,
         spaceId,
       };
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "theme.update",
+        targetId: theme.id,
+        changes: diffAuditChanges(theme, updatedTheme, THEME_AUDIT_KEYS),
+        metadata: { name: updatedTheme.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json(updatedTheme);
       fireAndForget(async () => {
@@ -447,6 +503,16 @@ export default class SpaceThemesController {
         author: theme.author || user,
         spaceId,
       };
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "theme.update",
+        targetId: theme.id,
+        changes: diffAuditChanges(theme, updatedTheme, THEME_AUDIT_KEYS),
+        metadata: { name: updatedTheme.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json(updatedTheme);
       fireAndForget(async () => {

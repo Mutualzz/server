@@ -192,6 +192,32 @@ describe("joining voice over the gateway", () => {
     );
   });
 
+  test("leaving voice records the session for Space Insights", async () => {
+    await joinVoice("member", OPEN_VOICE_ID);
+    await gateways.owner.waitFor(
+      isVoiceState(
+        USER_IDS.member,
+        (state) => String(state.channelId) === OPEN_VOICE_ID,
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await leaveVoice("member");
+
+    let sessions: { channelId: string }[] = [];
+    for (let attempt = 0; attempt < 50 && sessions.length === 0; attempt++) {
+      const { rows } = await server.pool.query(
+        `select "channelId" from space_voice_sessions
+         where "spaceId" = $1 and "userId" = $2
+         and "endedAt" - "startedAt" >= interval '1 second'`,
+        [SPACE_ID, USER_IDS.member],
+      );
+      sessions = rows.map((row) => ({ channelId: String(row.channelId) }));
+      if (sessions.length === 0)
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(sessions.some((session) => session.channelId === OPEN_VOICE_ID));
+  });
+
   test("a channel you can't connect to is refused", async () => {
     await joinVoice("member", LOCKED_VOICE_ID);
     const refused = await gateways.member.waitFor(

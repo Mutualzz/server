@@ -90,6 +90,7 @@ interface TestServerOptions {
   extraGateways?: number;
   uploadLimitBytes?: number;
   monitorApiUrl?: string;
+  pushUrl?: string;
 }
 
 export const startTestServer = async ({
@@ -99,6 +100,7 @@ export const startTestServer = async ({
   extraGateways = secondGateway ? 1 : 0,
   uploadLimitBytes,
   monitorApiUrl,
+  pushUrl,
 }: TestServerOptions = {}) => {
   const startsRealtime = realtime || voice || extraGateways > 0;
   const containers: string[] = [];
@@ -174,6 +176,7 @@ export const startTestServer = async ({
         MONITOR_API_URL: monitorApiUrl,
         MONITOR_ADMIN_TOKEN: MONITOR_ADMIN_TOKEN,
       }),
+      ...(pushUrl !== undefined && { EXPO_BASE_URL: pushUrl }),
       AWS_ENDPOINT: "http://127.0.0.1:1",
       AWS_BUCKET: "test",
       AWS_ACCESS_KEY: "test",
@@ -281,11 +284,16 @@ export const startTestServer = async ({
     const request = async (
       method: string,
       path: string,
-      options: { token?: string; body?: unknown } = {},
+      options: {
+        token?: string;
+        body?: unknown;
+        headers?: Record<string, string>;
+      } = {},
     ) => {
       const response = await fetch(url + path, {
         method,
         headers: {
+          ...options.headers,
           ...(options.token && { authorization: `Bearer ${options.token}` }),
           ...(options.body !== undefined && {
             "content-type": "application/json",
@@ -311,6 +319,7 @@ export const startTestServer = async ({
       login,
       stop,
       gatewayUrl,
+      minecraftBridgeUrl: `ws://127.0.0.1:${bridgePort}/`,
       secondGatewayUrl: `ws://127.0.0.1:${extraGatewayPorts[0]}/?encoding=json&compress=none`,
       gatewayUrls: [gatewayPort, ...extraGatewayPorts].map(
         (port) => `ws://127.0.0.1:${port}/?encoding=json&compress=none`,

@@ -37,6 +37,11 @@ import {
 import { assertPostTags, loadForumFirstMessages } from "@mutualzz/util/forums";
 import { bigintArray } from "@mutualzz/util/bigintArray";
 import {
+  auditReason,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+import {
   validateThreadBodyCreate,
   validateThreadBodyUpdate,
   validateThreadMemberParams,
@@ -45,6 +50,7 @@ import {
 } from "@mutualzz/validators";
 import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import { enforceAutoMod } from "@mutualzz/util/automod/enforce.ts";
 
 const DEFAULT_AUTO_ARCHIVE_MINUTES = 1440;
 
@@ -118,6 +124,15 @@ export default class ThreadsController {
         if (!starter || String(starter.channelId) !== String(parent.id))
           throw new HttpException(HttpStatusCode.NotFound, "Message not found");
       }
+
+      if (parent.spaceId)
+        await enforceAutoMod({
+          spaceId: parent.spaceId,
+          author: user,
+          source: "thread_name",
+          content: body.name,
+          channelId: parent.id,
+        });
 
       const thread = await createThreadRows({
         parent,
@@ -300,6 +315,20 @@ export default class ThreadsController {
       )
         throw new HttpException(HttpStatusCode.Forbidden, "Missing permission");
 
+      if (
+        body.name !== undefined &&
+        body.name !== thread.name &&
+        thread.spaceId
+      )
+        await enforceAutoMod({
+          spaceId: String(thread.spaceId),
+          author: user,
+          source: inForum ? "forum_post_title" : "thread_name",
+          content: body.name,
+          channelId: String(thread.id),
+          parentChannelId: thread.parentId ? String(thread.parentId) : null,
+        });
+
       if (body.archived === false && metadata.locked && !canManage)
         throw new HttpException(
           HttpStatusCode.Forbidden,
@@ -370,6 +399,42 @@ export default class ThreadsController {
             .set(metadataChanges)
             .where(eq(channelThreadMetadataTable.channelId, BigInt(thread.id)));
       });
+
+      if (thread.spaceId && (!isOwner || managerFields))
+        recordSpaceAudit({
+          spaceId: thread.spaceId,
+          actorId: user.id,
+          action: "thread.update",
+          targetId: thread.id,
+          changes: diffAuditChanges(
+            {
+              name: thread.name,
+              archived: metadata.archived,
+              locked: metadata.locked,
+              autoArchiveMinutes: metadata.autoArchiveMinutes,
+              invitable: metadata.invitable,
+              rateLimitPerUser: thread.rateLimitPerUser,
+              pinned: (BigInt(thread.flags ?? 0) & channelFlags.Pinned) !== 0n,
+              appliedTagIds: metadata.appliedTagIds ?? [],
+            },
+            {
+              name: body.name ?? thread.name,
+              archived: body.archived ?? metadata.archived,
+              locked: body.locked ?? metadata.locked,
+              autoArchiveMinutes:
+                body.autoArchiveMinutes ?? metadata.autoArchiveMinutes,
+              invitable: body.invitable ?? metadata.invitable,
+              rateLimitPerUser:
+                body.rateLimitPerUser ?? thread.rateLimitPerUser,
+              pinned:
+                body.pinned ??
+                (BigInt(thread.flags ?? 0) & channelFlags.Pinned) !== 0n,
+              appliedTagIds: body.appliedTagIds ?? metadata.appliedTagIds ?? [],
+            },
+          ),
+          metadata: { name: body.name ?? thread.name },
+          reason: auditReason(req),
+        });
 
       const updated = await loadThread(String(thread.id), user.id);
       res.status(HttpStatusCode.Success).json(updated);

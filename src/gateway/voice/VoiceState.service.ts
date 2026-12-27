@@ -12,6 +12,7 @@ import type { VoiceState, VoiceStateUpdateBody } from "./VoiceState.types";
 import {
   createVoiceSession,
   emitEvent,
+  fireAndForget,
   generateVoiceToken,
   redis,
   touchVoiceSessionTtls,
@@ -44,6 +45,7 @@ import {
   revokeMinecraftAudioTokenForUser,
 } from "../../minecraft/voice/audioTokens.ts";
 import { BridgeRemote } from "../../minecraft/BridgeRemote.ts";
+import { refreshSpaceWidgets } from "../../util/widgetRefresh.ts";
 
 const isEffectivelyMuted = (state: VoiceState) =>
   state.selfMute || state.selfDeaf || state.spaceMute || state.spaceDeaf;
@@ -1578,6 +1580,14 @@ export class VoiceStateService {
     void this.emitStatesAsUpdates(spaceId, channelId);
   }
 
+  private static refreshVoiceWidgets(spaceId: Snowflake | null) {
+    if (spaceId == null) return;
+    fireAndForget(() => refreshSpaceWidgets(String(spaceId)), {
+      label: "push:widgets",
+      logger: "gateway",
+    });
+  }
+
   private static async emitVoiceStateUpdate(
     spaceId: Snowflake | null | undefined,
     routeChannelId: Snowflake | null | undefined,
@@ -1595,6 +1605,7 @@ export class VoiceStateService {
     spaceId: Snowflake | null,
     channelId: Snowflake,
   ) {
+    this.refreshVoiceWidgets(spaceId);
     try {
       const states = await VoiceStateRedis.listChannelStates(
         spaceId,
@@ -1623,6 +1634,7 @@ export class VoiceStateService {
     spaceId: Snowflake | null,
     channelId: Snowflake,
   ) {
+    this.refreshVoiceWidgets(spaceId);
     try {
       const states = await VoiceStateRedis.listChannelStates(
         spaceId,

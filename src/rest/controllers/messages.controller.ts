@@ -45,6 +45,7 @@ import {
   serializeReadState,
   computeMutedUntilDuration,
 } from "@mutualzz/util";
+import { auditReason, recordSpaceAudit } from "@mutualzz/util/spaceAuditLog";
 import { patchChannelNotificationSettingsSchema } from "@mutualzz/validators";
 import {
   messagesGetQuery,
@@ -64,6 +65,7 @@ import {
   readStateFlags,
   type PermissionFlags,
 } from "@mutualzz/bitfield";
+import { ackMessages } from "@mutualzz/util/messages/ackMessages";
 import { createMessage } from "@mutualzz/util/messages/createMessage";
 import { findMessagePage } from "@mutualzz/util/messages/messagePage";
 import {
@@ -84,6 +86,8 @@ import {
   isNsfwChannelId,
 } from "@mutualzz/util/nsfw";
 import { screenEmbeds } from "@mutualzz/util/nsfwScan/linkPreviewCheck";
+import { enforceAutoMod } from "@mutualzz/util/automod/enforce.ts";
+import { recordSpaceVisit } from "@mutualzz/util/spaceInsights";
 
 const SPACE_SEARCH_LIMIT = 50;
 const messageSearchQuerySchema = z.string().trim().min(1).max(200);
@@ -183,7 +187,27 @@ export default class MessagesController {
           "You can only edit your own messages",
         );
 
+      const messageType = Number(message.type ?? MessageType.Default);
+      if (
+        messageType !== MessageType.Default &&
+        messageType !== MessageType.Reply
+      )
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "This message can't be edited",
+        );
+
       const { content } = validateMessageBodyPatch.parse(req.body);
+
+      if (channel.spaceId && content && content !== message.content)
+        await enforceAutoMod({
+          spaceId: channel.spaceId,
+          author: user,
+          source: "message",
+          content,
+          channelId: channel.id,
+          parentChannelId: channel.parentId ?? null,
+        });
 
       const previousContent = message.content ?? "";
       const preservedEmbeds = (message.embeds ?? []).filter(
@@ -359,12 +383,14 @@ export default class MessagesController {
         }
       }
 
-      if (channel.spaceId)
+      if (channel.spaceId) {
         await requireChannelPermissions({
           channelId: channel.id,
           userId: user.id,
           needed: ["ViewChannel", "ReadMessageHistory"],
         });
+        recordSpaceVisit(channel.spaceId, user.id, channel.id);
+      }
 
       const { around, before, after, includeBlocked, limit } =
         messagesGetQuery.parse(req.query);
@@ -475,7 +501,10 @@ export default class MessagesController {
       if (!message)
         throw new HttpException(HttpStatusCode.NotFound, "Message not found");
 
-      const isAuthor = BigInt(message.authorId) === BigInt(user.id);
+      const isAuthor =
+        BigInt(message.authorId) === BigInt(user.id) &&
+        Number(message.type) !== MessageType.MemberJoin &&
+        Number(message.type) !== MessageType.AutoModAlert;
       const canModerate =
         Boolean(channel.spaceId) && permissions?.has("ManageMessages");
 
@@ -485,6 +514,16 @@ export default class MessagesController {
       await db
         .delete(messagesTable)
         .where(eq(messagesTable.id, BigInt(message.id)));
+
+      if (channel.spaceId && !isAuthor)
+        recordSpaceAudit({
+          spaceId: channel.spaceId,
+          actorId: user.id,
+          action: "message.delete",
+          targetId: message.id,
+          metadata: { channelId: channel.id, authorId: message.authorId },
+          reason: auditReason(req),
+        });
 
       res.status(HttpStatusCode.Success).json(message);
 
@@ -531,74 +570,8 @@ export default class MessagesController {
         req.params,
       );
 
-      const channel = await getChannel(channelId);
-      if (!channel)
-        throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
-
-      if (channel.spaceId) {
-        if (!(await getMember(channel.spaceId, user.id, true)))
-          throw new HttpException(
-            HttpStatusCode.Forbidden,
-            "You are not a member of this space",
-          );
-      } else {
-        if (!(await isChannelRecipient(channel.id, user.id)))
-          throw new HttpException(
-            HttpStatusCode.Forbidden,
-            "You are not part of this channel",
-          );
-      }
-
-      const [updated] = await db
-        .insert(readStatesTable)
-        .values({
-          userId: BigInt(user.id),
-          channelId: BigInt(channelId),
-          type: ReadStateType.Messages,
-          lastMessageId: BigInt(messageId),
-          notificationsCursor: BigInt(messageId),
-          lastAckedId: BigInt(messageId),
-          mentionCount: 0,
-          updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: [
-            readStatesTable.userId,
-            readStatesTable.channelId,
-            readStatesTable.type,
-          ],
-          set: {
-            lastMessageId: BigInt(messageId),
-
-            notificationsCursor: sql`GREATEST(read_states."notificationsCursor", EXCLUDED."notificationsCursor")`,
-            lastAckedId: sql`GREATEST(read_states."lastAckedId", EXCLUDED."lastAckedId")`,
-
-            mentionCount: sql`CASE WHEN EXCLUDED."lastAckedId" >= COALESCE(read_states."lastMentionMessageId", 0) THEN 0 ELSE read_states."mentionCount" END`,
-            updatedAt: new Date(),
-          },
-        })
-        .returning({ mentionCount: readStatesTable.mentionCount });
-
+      await ackMessages(user.id, channelId, messageId);
       res.sendStatus(HttpStatusCode.NoContent);
-
-      fireAndForgetAll([
-        {
-          label: "event:MessageAck",
-          run: () =>
-            emitEvent({
-              event: "MessageAck",
-              user_id: user.id,
-              data: {
-                channelId,
-                lastMessageId: messageId,
-                notificationCursor: messageId,
-                lastAckedId: messageId,
-                mentionCount: updated?.mentionCount ?? 0,
-                type: ReadStateType.Messages,
-              },
-            }),
-        },
-      ]);
     } catch (err) {
       next(err);
     }
@@ -902,6 +875,16 @@ export default class MessagesController {
         })
         .where(eq(messagesTable.id, BigInt(messageId)));
 
+      if (channel.spaceId)
+        recordSpaceAudit({
+          spaceId: channel.spaceId,
+          actorId: user.id,
+          action: "message.pin",
+          targetId: messageId,
+          metadata: { channelId: channel.id, authorId: message.authorId },
+          reason: auditReason(req),
+        });
+
       res.status(HttpStatusCode.NoContent).send();
 
       fireAndForgetAll([
@@ -1038,6 +1021,16 @@ export default class MessagesController {
             eq(messagesTable.channelId, BigInt(channelId)),
           ),
         );
+
+      if (channel.spaceId)
+        recordSpaceAudit({
+          spaceId: channel.spaceId,
+          actorId: user.id,
+          action: "message.unpin",
+          targetId: messageId,
+          metadata: { channelId: channel.id, authorId: message.authorId },
+          reason: auditReason(req),
+        });
 
       res.status(HttpStatusCode.NoContent).send();
 

@@ -137,6 +137,11 @@ router.post(
 
 // Permission overwrites
 router.put(
+  "/:channelId/permissions",
+  createLimiter(60_000, 30),
+  ChannelPermissionOverwritesController.replace,
+);
+router.put(
   "/:channelId/permissions/:targetId",
   createLimiter(60_000, 30),
   ChannelPermissionOverwritesController.add,

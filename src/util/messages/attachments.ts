@@ -5,11 +5,43 @@ import sharp from "sharp";
 import { bucketName, s3Client } from "../S3.ts";
 import { Snowflake } from "../Snowflake.ts";
 
-export const uploadBody = (file: Express.Multer.File) =>
+const safeFileName = (filename: string) =>
+  filename.replace(/[^a-zA-Z0-9._-]/g, "_");
+
+const uploadBody = (file: Express.Multer.File) =>
   file.buffer ?? createReadStream(file.path);
 
-export const imageSource = (file: Express.Multer.File) =>
-  file.buffer ?? file.path;
+const imageSource = (file: Express.Multer.File) => file.buffer ?? file.path;
+
+const storeOriginal = async (
+  {
+    filename,
+    size,
+    contentType,
+    path,
+  }: NonNullable<Express.Multer.File["original"]>,
+  folderId: string,
+  attachmentId: string,
+): Promise<APIAttachment["original"]> => {
+  if (!path) return undefined;
+
+  const key = `attachments/${folderId}/${attachmentId}_original_${safeFileName(filename)}`;
+  await s3Client.send(
+    new PutObjectCommand({
+      Bucket: bucketName,
+      Body: createReadStream(path),
+      ContentLength: size,
+      Key: key,
+      ContentType: contentType,
+    }),
+  );
+  return {
+    filename,
+    size,
+    contentType,
+    url: `${process.env.CDN_URL ?? ""}/${key}`,
+  };
+};
 
 export const uploadMessageAttachments = (
   folderId: string,
@@ -27,9 +59,8 @@ export const uploadMessageAttachments = (
       const fallbackExt =
         file.mimetype.split("/")[1]?.split(";")[0]?.replace("jpeg", "jpg") ||
         "bin";
-      const safeName = (originalName || `attachment.${fallbackExt}`).replace(
-        /[^a-zA-Z0-9._-]/g,
-        "_",
+      const safeName = safeFileName(
+        originalName || `attachment.${fallbackExt}`,
       );
       const key = `attachments/${folderId}/${attachmentId}_${safeName}`;
 
@@ -42,6 +73,10 @@ export const uploadMessageAttachments = (
           ContentType: file.mimetype,
         }),
       );
+
+      const original = file.original
+        ? await storeOriginal(file.original, folderId, attachmentId)
+        : undefined;
 
       let width: number | undefined;
       let height: number | undefined;
@@ -66,6 +101,8 @@ export const uploadMessageAttachments = (
         height,
         spoiler,
         ...(nsfw ? { nsfw } : {}),
+        ...(original ? { original } : {}),
+        ...(file.original?.animated ? { animated: true } : {}),
       } satisfies APIAttachment;
     }),
   );

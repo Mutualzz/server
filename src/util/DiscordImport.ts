@@ -50,6 +50,7 @@ import {
   scanBufferForChildSafety,
 } from "./childSafety.ts";
 import { detectMediaType } from "./contentSafety.ts";
+import { firstTextChannelId } from "./systemChannel.ts";
 import { checkImageBuffer } from "./nsfwScan/uploadCheck.ts";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import {
@@ -85,7 +86,10 @@ import {
   isImportableDiscordSticker,
   leaveDiscordGuild,
   mapDiscordChannelType,
+  importedOverwrites,
   mapDiscordPermissions,
+  overwritesIgnoringCategory,
+  overwritesMatch,
   sortDiscordChannelsForDisplay,
 } from "./discordApi.ts";
 
@@ -710,6 +714,15 @@ async function performDiscordImport({
       onProgress("roles", index + 1, sortedRoles.length);
     }
 
+    const spaceRoles = await tx
+      .select({
+        roleId: rolesTable.id,
+        allow: rolesTable.allow,
+        deny: rolesTable.deny,
+      })
+      .from(rolesTable)
+      .where(eq(rolesTable.spaceId, spaceId));
+
     const importableChannels = channels.filter(
       (channel) =>
         mapDiscordChannelType(channel.type) !== null &&
@@ -727,24 +740,31 @@ async function performDiscordImport({
     const insertChannelOverwrites = async (
       channel: DiscordGuildChannel,
       createdChannelId: bigint,
+      category: DiscordGuildChannel | null,
     ) => {
-      const overwriteRows = (channel.permission_overwrites ?? [])
-        .filter((overwrite) => overwrite.type === 0)
-        .map((overwrite) => ({
-          roleId: roleIdMap.get(overwrite.id),
-          allow: mapDiscordPermissions(overwrite.allow),
-          deny: mapDiscordPermissions(overwrite.deny),
-        }))
-        .filter(
-          (overwrite): overwrite is typeof overwrite & { roleId: bigint } =>
-            overwrite.roleId !== undefined &&
-            (overwrite.allow !== 0n || overwrite.deny !== 0n),
-        )
-        .map((overwrite) => ({
-          channelId: createdChannelId,
-          spaceId,
-          ...overwrite,
-        }));
+      const channelOverwrites = importedOverwrites(channel, roleIdMap);
+      const categoryOverwrites = category
+        ? importedOverwrites(category, roleIdMap)
+        : null;
+      if (
+        categoryOverwrites &&
+        overwritesMatch(channelOverwrites, categoryOverwrites)
+      )
+        return [];
+
+      const ownOverwrites = categoryOverwrites
+        ? overwritesIgnoringCategory(
+            channelOverwrites,
+            categoryOverwrites,
+            spaceRoles,
+            spaceId,
+          )
+        : channelOverwrites;
+      const overwriteRows = ownOverwrites.map((overwrite) => ({
+        channelId: createdChannelId,
+        spaceId,
+        ...overwrite,
+      }));
 
       if (!overwriteRows.length) return [];
 
@@ -799,6 +819,7 @@ async function performDiscordImport({
       channel: DiscordGuildChannel,
       position: number,
       parentId: bigint | null,
+      category: DiscordGuildChannel | null = null,
     ) => {
       const channelType = mapDiscordChannelType(channel.type) as ChannelType;
       const isForum = channelType === ChannelType.Forum;
@@ -840,6 +861,7 @@ async function performDiscordImport({
       const overwrites = await insertChannelOverwrites(
         channel,
         BigInt(createdChannel.id),
+        category,
       );
       createdChannels.push({ ...createdChannel, overwrites });
       onProgress("channels", createdChannels.length, importableChannels.length);
@@ -911,6 +933,10 @@ async function performDiscordImport({
     }
 
     for (const [discordCategoryId, createdCategoryId] of categoryIdMap) {
+      const category =
+        importedCategories.find(
+          (channel) => channel.id === discordCategoryId,
+        ) ?? null;
       const childChannels = sortDiscordChannelsForDisplay(
         importableChannels.filter(
           (channel) => channel.parent_id === discordCategoryId,
@@ -918,7 +944,12 @@ async function performDiscordImport({
       );
 
       for (const [index, channel] of childChannels.entries()) {
-        await insertImportedChannel(channel, index, createdCategoryId);
+        await insertImportedChannel(
+          channel,
+          index,
+          createdCategoryId,
+          category,
+        );
       }
     }
 
@@ -976,6 +1007,26 @@ async function performDiscordImport({
       };
     }
 
+    const categoryPositions = new Map(
+      createdChannels
+        .filter((channel) => channel.type === ChannelType.Category)
+        .map((channel) => [String(channel.id), channel.position ?? 0]),
+    );
+    const systemChannelId = firstTextChannelId(
+      createdChannels,
+      categoryPositions,
+    );
+    const spaceWithSystemChannel = systemChannelId
+      ? ((await execNormalized<APISpace | null>(
+          tx
+            .update(spacesTable)
+            .set({ systemChannelId })
+            .where(eq(spacesTable.id, spaceId))
+            .returning()
+            .then(firstRow),
+        )) ?? space)
+      : space;
+
     const inviteCode = Snowflake.generate().slice(-8);
     await tx.insert(invitesTable).values({
       code: inviteCode,
@@ -1002,7 +1053,7 @@ async function performDiscordImport({
     );
 
     return {
-      space,
+      space: spaceWithSystemChannel,
       ownerMember: { ...createdSpace.ownerMember, roles: ownerMemberRoles },
       movedExistingChannelIds,
       channels: createdChannels,

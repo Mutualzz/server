@@ -32,6 +32,13 @@ import {
 import sharp from "sharp";
 import { prepareSticker } from "@mutualzz/util/stickers";
 import {
+  auditReason,
+  createdAuditChanges,
+  deletedAuditChanges,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+import {
   getTopSpaceEmojis,
   getTopSpaceStickers,
 } from "@mutualzz/util/topExpressions";
@@ -47,6 +54,16 @@ import {
   invalidateCache,
   setCache,
 } from "@mutualzz/cache";
+
+const EXPRESSION_AUDIT_KEYS = [
+  "name",
+  "type",
+  "volume",
+  "emojiId",
+  "emojiName",
+  "description",
+  "tags",
+] as const;
 
 const EXPRESSION_LIMIT_KEYS = {
   [ExpressionType.Emoji]: "emoji",
@@ -265,6 +282,17 @@ export default class ExpressionsController {
           "Failed to create expression",
         );
 
+      if (newExpression.spaceId)
+        recordSpaceAudit({
+          spaceId: newExpression.spaceId,
+          actorId: user.id,
+          action: "expression.create",
+          targetId: newExpression.id,
+          changes: createdAuditChanges(newExpression, EXPRESSION_AUDIT_KEYS),
+          metadata: { name: newExpression.name, type: newExpression.type },
+          reason: auditReason(req),
+        });
+
       res.status(HttpStatusCode.Created).send(newExpression);
 
       fireAndForgetAll([
@@ -423,6 +451,24 @@ export default class ExpressionsController {
       if (expression.spaceId)
         await invalidateCache("spaceHydrated", expression.spaceId);
 
+      if (expression.spaceId)
+        recordSpaceAudit({
+          spaceId: expression.spaceId,
+          actorId: user.id,
+          action: "expression.update",
+          targetId: expression.id,
+          changes: diffAuditChanges(
+            expression,
+            updatedExpression,
+            EXPRESSION_AUDIT_KEYS,
+          ),
+          metadata: {
+            name: updatedExpression.name,
+            type: updatedExpression.type,
+          },
+          reason: auditReason(req),
+        });
+
       res.status(HttpStatusCode.Success).json(updatedExpression);
 
       fireAndForgetAll([
@@ -492,6 +538,17 @@ export default class ExpressionsController {
         .where(eq(expressionsTable.id, BigInt(expressionId)));
 
       clearTypingEmojisLater({ expressionId: String(expression.id) });
+
+      if (expression.spaceId)
+        recordSpaceAudit({
+          spaceId: expression.spaceId,
+          actorId: user.id,
+          action: "expression.delete",
+          targetId: expression.id,
+          changes: deletedAuditChanges(expression, EXPRESSION_AUDIT_KEYS),
+          metadata: { name: expression.name, type: expression.type },
+          reason: auditReason(req),
+        });
 
       res.status(HttpStatusCode.Success).json({
         id: expression.id,

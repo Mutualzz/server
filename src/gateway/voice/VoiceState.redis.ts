@@ -1,6 +1,10 @@
 import type { Snowflake } from "@mutualzz/types";
 import { redis } from "@mutualzz/util";
 import {
+  endsVoiceSession,
+  recordVoiceSession,
+} from "@mutualzz/util/spaceInsights";
+import {
   VOICE_ACTIVE_SESSION_TTL_SECONDS,
   VOICE_EXP_ZSET_KEY,
   VOICE_LAST_TTL_SECONDS,
@@ -8,6 +12,15 @@ import {
 } from "./VoiceState.constants";
 import type { VoiceState } from "./VoiceState.types";
 import { lastKey, stateKey, voiceScopeKey } from "./VoiceState.util";
+
+const parseVoiceState = (raw: unknown): VoiceState | null => {
+  if (typeof raw !== "string" || raw === "") return null;
+  try {
+    return JSON.parse(raw) as VoiceState;
+  } catch {
+    return null;
+  }
+};
 
 interface ActiveVoiceSession {
   userId: Snowflake;
@@ -143,9 +156,10 @@ export class VoiceStateRedis {
       spaceId: state.spaceId,
       channelId: state.channelId,
       updatedAt: state.updatedAt,
+      joinedAt: state.joinedAt,
     });
 
-    await redis.eval(
+    const previousRaw = await redis.eval(
       `
       local raw = redis.call("GET", KEYS[1])
       if raw then
@@ -166,7 +180,7 @@ export class VoiceStateRedis {
       redis.call("SET", KEYS[1], ARGV[3], "EX", ARGV[4])
       redis.call("SET", KEYS[2], ARGV[5], "EX", ARGV[6])
       redis.call("ZADD", KEYS[3], ARGV[7], ARGV[1])
-      return 1
+      return raw or ""
       `,
       3,
       stateKey(state.userId),
@@ -180,6 +194,10 @@ export class VoiceStateRedis {
       String(VOICE_LAST_TTL_SECONDS),
       String(expireAtMs),
     );
+
+    const previous = parseVoiceState(previousRaw);
+    if (previous && endsVoiceSession(previous, state))
+      recordVoiceSession(previous, state.updatedAt);
   }
 
   static async touchMinecraftState(params: {
@@ -297,7 +315,7 @@ export class VoiceStateRedis {
       redis.call("DEL", KEYS[1])
       redis.call("ZREM", KEYS[3], ARGV[1])
       redis.call("SET", KEYS[2], ARGV[4], "EX", ARGV[5])
-      return 1
+      return raw
       `,
       3,
       stateKey(params.userId),
@@ -315,7 +333,11 @@ export class VoiceStateRedis {
       params.sessionId == null ? "" : String(params.sessionId),
     );
 
-    return result === 1 || result === "1";
+    if (result === 0 || result === "0" || result == null) return false;
+
+    const removed = parseVoiceState(result);
+    if (removed) recordVoiceSession(removed);
+    return true;
   }
 
   static async removeStateBestEffort(userId: Snowflake) {

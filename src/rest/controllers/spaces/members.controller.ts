@@ -14,7 +14,9 @@ import {
   spaceBansTable,
   spaceMemberRolesTable,
   spaceMembersTable,
+  spaceOnboardingTable,
   spacesTable,
+  toPublicUser,
   userSettingsTable,
   voiceModerationTable,
 } from "@mutualzz/database";
@@ -26,6 +28,8 @@ import {
   HttpException,
   HttpStatusCode,
   InviteType,
+  SpaceJoinSource,
+  SpaceMemberEventType,
 } from "@mutualzz/types";
 import {
   assertSpaceNotInLockdown,
@@ -39,6 +43,8 @@ import {
   getMember,
   getMemberRoles,
   getChannel,
+  getEveryoneRole,
+  resolveSpacePermissions,
   getSpaceHydrated,
   getUser,
   publicUserColumns,
@@ -47,6 +53,7 @@ import {
 } from "@mutualzz/util";
 import {
   validateMemberBanBody,
+  validateMemberTimeoutBody,
   validateMembersActionParams,
   validateMembersAddBody,
   validateMembersAddParams,
@@ -59,7 +66,12 @@ import {
 } from "@mutualzz/validators";
 import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-import { isSpaceDiscoverable, permissionFlags } from "@mutualzz/bitfield";
+import {
+  isSpaceDiscoverable,
+  MAX_TIMEOUT_MS,
+  memberFlags,
+  permissionFlags,
+} from "@mutualzz/bitfield";
 import { isSpaceVanityCode } from "@mutualzz/util/vanityInvites";
 import dayjs from "dayjs";
 import { VoiceRemote } from "@mutualzz/gateway";
@@ -73,6 +85,17 @@ import {
   getActorTopRolePosition,
 } from "@mutualzz/rest/util";
 import { canSeeNsfw, isNsfwSpace } from "@mutualzz/util/nsfw";
+import {
+  auditReason,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+import { postMemberJoinMessage } from "@mutualzz/util/systemChannel";
+import { applyMemberTimeout } from "@mutualzz/util/memberTimeout";
+import {
+  recordMemberJoin,
+  recordMemberLeave,
+} from "@mutualzz/util/spaceInsights";
 
 function topPos(rows: { position: number }[]) {
   let t = -1;
@@ -244,6 +267,15 @@ export default class MembersController {
           ),
         );
 
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "member.unban",
+        targetId: userId,
+        metadata: { banReason: ban.reason },
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Success).json({ spaceId, userId });
 
       fireAndForgetAll([
@@ -406,6 +438,11 @@ export default class MembersController {
             );
         }
 
+        const onboarding = await tx.query.spaceOnboardingTable.findFirst({
+          columns: { enabled: true },
+          where: eq(spaceOnboardingTable.spaceId, BigInt(space.id)),
+        });
+
         const createdMember = await execNormalized<APISpaceMember | null>(
           tx
             .insert(spaceMembersTable)
@@ -413,6 +450,9 @@ export default class MembersController {
               spaceId: BigInt(space.id),
               userId: BigInt(user.id),
               joinedAt: new Date(),
+              flags:
+                (onboarding?.enabled ? memberFlags.OnboardingStarted : 0n) |
+                (space.rulesScreeningEnabled ? memberFlags.PendingRules : 0n),
             })
             .returning()
             .then((res) => (res.length ? res[0] : null)),
@@ -438,6 +478,17 @@ export default class MembersController {
 
         return createdMember;
       });
+
+      recordMemberJoin(
+        space.id,
+        user.id,
+        isVanityJoin
+          ? SpaceJoinSource.Vanity
+          : inviteBody
+            ? SpaceJoinSource.Invite
+            : SpaceJoinSource.Explore,
+        inviteBody && !isVanityJoin ? inviteBody.code : null,
+      );
 
       const [countedSpace] = await attachMemberCounts([space]);
 
@@ -485,6 +536,10 @@ export default class MembersController {
             }),
         },
         {
+          label: "message:memberJoin",
+          run: () => postMemberJoinMessage(space, toPublicUser(user)),
+        },
+        {
           label: "cache:set:spaceMember",
           run: () =>
             setCache("spaceMember", `${space.id}:${user.id}`, newMember),
@@ -509,7 +564,7 @@ export default class MembersController {
           .onConflictDoUpdate({
             target: userSettingsTable.userId,
             set: {
-              spacePositions: sql`array_prepend(${space.id}, COALESCE(${userSettingsTable.spacePositions}, ARRAY[]::bigint[]))`,
+              spacePositions: sql`array_prepend(${space.id}, array_remove(COALESCE(${userSettingsTable.spacePositions}, ARRAY[]::bigint[]), ${space.id}))`,
             },
           })
           .returning()
@@ -573,6 +628,7 @@ export default class MembersController {
 
       await deleteCache("memberRoles", `${space.id}:${member.userId}`);
       clearTypingEmojisLater({ spaceId: space.id, userId: member.userId });
+      recordMemberLeave(space.id, member.userId, SpaceMemberEventType.Leave);
 
       res.status(HttpStatusCode.Success).json({
         success: true,
@@ -715,6 +771,15 @@ export default class MembersController {
           roleId: BigInt(role.id),
         })
         .onConflictDoNothing();
+
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "member.role_add",
+        targetId: userId,
+        metadata: { roleId: role.id, roleName: role.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json(role);
 
@@ -860,6 +925,17 @@ export default class MembersController {
         )
         .onConflictDoNothing();
 
+      const reason = auditReason(req);
+      for (const targetUserId of userIds)
+        recordSpaceAudit({
+          spaceId: space.id,
+          actorId: user.id,
+          action: "member.role_add",
+          targetId: targetUserId,
+          metadata: { roleId, roleName: role.name },
+          reason,
+        });
+
       res.status(HttpStatusCode.Success).json({ roleId, spaceId, userIds });
 
       fireAndForgetAll([
@@ -983,6 +1059,15 @@ export default class MembersController {
           ),
         )
         .execute();
+
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "member.role_remove",
+        targetId: userId,
+        metadata: { roleId: role.id, roleName: role.name },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json({
         success: true,
@@ -1154,6 +1239,15 @@ export default class MembersController {
 
       await deleteCache("memberRoles", `${space.id}:${member.userId}`);
       clearTypingEmojisLater({ spaceId: space.id, userId: member.userId });
+      recordMemberLeave(space.id, member.userId, SpaceMemberEventType.Kick);
+
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "member.kick",
+        targetId: member.userId,
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json({
         spaceId,
@@ -1212,6 +1306,98 @@ export default class MembersController {
           run: () => invalidateCache("spaceHydrated", spaceId),
         },
       ]);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async timeout(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { user } = req;
+
+      const { spaceId, userId } = validateMembersActionParams.parse(req.params);
+      const { timeoutUntil } = validateMemberTimeoutBody.parse(req.body);
+
+      const space = await getSpaceHydrated(spaceId);
+      if (!space)
+        throw new HttpException(HttpStatusCode.NotFound, "Space not found");
+
+      const member = await getMember(space.id, userId);
+      if (!member)
+        throw new HttpException(HttpStatusCode.NotFound, "Member not found");
+
+      if (BigInt(member.userId) === BigInt(space.ownerId))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "Cannot time out the space owner",
+        );
+
+      if (BigInt(member.userId) === BigInt(user.id))
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Cannot time out yourself",
+        );
+
+      const nextTimeout = timeoutUntil ? new Date(timeoutUntil) : null;
+      if (nextTimeout) {
+        const remaining = nextTimeout.getTime() - Date.now();
+        if (remaining <= 0)
+          throw new HttpException(
+            HttpStatusCode.BadRequest,
+            "Timeout must end in the future",
+          );
+        if (remaining > MAX_TIMEOUT_MS)
+          throw new HttpException(
+            HttpStatusCode.BadRequest,
+            "Timeout can be at most 28 days",
+          );
+      }
+
+      const { permissions } = await requireSpacePermissions({
+        spaceId,
+        userId: user.id,
+        needed: ["ModerateMembers"],
+      });
+
+      const everyoneRole = await getEveryoneRole(space.id);
+      const targetRoles = await getMemberRoles(space.id, member.userId);
+      const targetPermissions = resolveSpacePermissions({
+        spaceOwnerId: space.ownerId,
+        userId: member.userId,
+        everyoneAllow: BigInt(everyoneRole?.allow ?? 0n),
+        everyoneDeny: BigInt(everyoneRole?.deny ?? 0n),
+        roleAllows: targetRoles.map((role) => BigInt(role.allow)),
+        roleDenies: targetRoles.map((role) => BigInt(role.deny ?? 0n)),
+      });
+      if (targetPermissions.has("Administrator"))
+        throw new HttpException(
+          HttpStatusCode.Forbidden,
+          "Cannot time out an administrator",
+        );
+
+      const isActorOwner = BigInt(user.id) === BigInt(space.ownerId);
+      if (!isActorOwner && !permissions.has("Administrator")) {
+        const actorRoles = await getMemberRoles(space.id, user.id);
+        if (topPos(actorRoles) <= topPos(targetRoles))
+          throw new HttpException(
+            HttpStatusCode.Forbidden,
+            "Role hierarchy prevents timing out this member",
+          );
+      }
+
+      const updated = await applyMemberTimeout({
+        spaceId: space.id,
+        userId: member.userId,
+        previousTimeoutUntil: member.timeoutUntil,
+        nextTimeout,
+        actorId: user.id,
+        audit: {
+          action: nextTimeout ? "member.timeout" : "member.timeout_remove",
+          reason: auditReason(req),
+        },
+      });
+
+      res.status(HttpStatusCode.Success).json(updated);
     } catch (err) {
       next(err);
     }
@@ -1338,12 +1524,25 @@ export default class MembersController {
 
       await deleteCache("memberRoles", `${space.id}:${member.userId}`);
       clearTypingEmojisLater({ spaceId: space.id, userId: member.userId });
+      recordMemberLeave(space.id, member.userId, SpaceMemberEventType.Ban);
 
       const banResult = {
         ...ban,
         bannedBy: await getUser(ban.bannedById.toString()),
         user: await getUser(ban.userId.toString()),
       };
+
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "member.ban",
+        targetId: member.userId,
+        metadata: {
+          deleteMessageTimeframe,
+          deletedMessageCount: deletedMessages.length,
+        },
+        reason: reason || null,
+      });
 
       res.status(HttpStatusCode.Success).json(banResult);
 
@@ -1492,6 +1691,15 @@ export default class MembersController {
             "Unable to move member to that voice channel",
           );
 
+        recordSpaceAudit({
+          spaceId: space.id,
+          actorId: user.id,
+          action: "member.voice_update",
+          targetId: userId,
+          metadata: { movedToChannelId: channelId },
+          reason: auditReason(req),
+        });
+
         res.status(HttpStatusCode.Success).json({
           ...member,
           moved: true,
@@ -1548,6 +1756,15 @@ export default class MembersController {
             HttpStatusCode.NotFound,
             "Member is not connected to voice",
           );
+
+        recordSpaceAudit({
+          spaceId: space.id,
+          actorId: user.id,
+          action: "member.voice_update",
+          targetId: userId,
+          metadata: { disconnected: true },
+          reason: auditReason(req),
+        });
 
         res.status(HttpStatusCode.Success).json({
           ...member,
@@ -1633,6 +1850,24 @@ export default class MembersController {
           spaceDeaf: spaceDeaf ?? false,
         });
       }
+
+      recordSpaceAudit({
+        spaceId: space.id,
+        actorId: user.id,
+        action: "member.voice_update",
+        targetId: userId,
+        changes: diffAuditChanges(
+          {
+            spaceMute: current?.spaceMute ?? false,
+            spaceDeaf: current?.spaceDeaf ?? false,
+          },
+          {
+            spaceMute: spaceMute ?? current?.spaceMute ?? false,
+            spaceDeaf: spaceDeaf ?? current?.spaceDeaf ?? false,
+          },
+        ),
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json(member);
 

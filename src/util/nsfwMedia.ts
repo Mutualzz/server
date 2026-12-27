@@ -8,6 +8,11 @@ export interface MessageMedia {
 
 type WithReply<Message> = Message & { repliedTo?: MessageMedia | null };
 
+const withoutUrls = ({
+  original: _original,
+  ...attachment
+}: APIAttachment): APIAttachment => ({ ...attachment, url: "" });
+
 export const hasNsfwMedia = (message: MessageMedia) =>
   !!message.attachments?.some(
     (attachment) => attachment.nsfw || attachment.nsfwStatus === "review",
@@ -52,7 +57,7 @@ const withoutRestrictedMedia = <Message extends MessageMedia>(
       .map((attachment) =>
         attachment.nsfwStatus === "pending" ||
         (hidesNsfw && attachment.nsfwStatus === "review")
-          ? { ...attachment, url: "" }
+          ? withoutUrls(attachment)
           : attachment,
       ),
     embeds: hidesNsfw

@@ -7,6 +7,8 @@ import {
 } from "@mutualzz/types";
 import {
   ALL_BITS,
+  applyTimeoutBits,
+  applyVerificationBits,
   BitField,
   hasAll,
   hasAny,
@@ -24,6 +26,7 @@ import {
   getSpace,
 } from "../Helpers";
 import { resolveSpacePermissions } from "./space";
+import { getMemberVerificationBlock } from "./verification";
 import { assertSpaceNotInLockdown } from "../spaceLockdown";
 import { canSeeNsfw, isNsfwChannel } from "../nsfw";
 import { isThreadMember } from "../threads";
@@ -118,14 +121,13 @@ export const requireChannelPermissions = async ({
       "Age verification is required to view NSFW content",
     );
 
-  if (BigInt(userId) !== BigInt(space.ownerId)) {
-    const member = await getMember(space.id, userId, true);
-    if (!member)
-      throw new HttpException(
-        HttpStatusCode.Forbidden,
-        "Not a member of this space",
-      );
-  }
+  const isOwner = BigInt(userId) === BigInt(space.ownerId);
+  const member = isOwner ? null : await getMember(space.id, userId);
+  if (!isOwner && !member)
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "Not a member of this space",
+    );
 
   const everyoneRole = await getEveryoneRole(space.id);
   const memberRoles = await getMemberRoles(space.id, userId);
@@ -155,14 +157,28 @@ export const requireChannelPermissions = async ({
     ? await getChannelOverwrites(space.id, channel.parentId)
     : null;
 
-  const effectiveBits = resolveEffectiveChannelBits({
+  const verificationBlock = await getMemberVerificationBlock({
+    space,
+    userId,
+    joinedAt: member?.joinedAt,
+    memberFlags: member?.flags,
     baseBits: base.bits,
-    userId: String(userId),
-    everyoneRoleId: String(space.id), // @everyone == space.id
-    memberRoleIds: memberRoles.map((r) => String(r.id)),
-    parentOverwrites,
-    channelOverwrites,
+    roleIds: memberRoles.map((role) => role.id),
   });
+  const effectiveBits = applyVerificationBits(
+    applyTimeoutBits(
+      resolveEffectiveChannelBits({
+        baseBits: base.bits,
+        userId: String(userId),
+        everyoneRoleId: String(space.id), // @everyone == space.id
+        memberRoleIds: memberRoles.map((r) => String(r.id)),
+        parentOverwrites,
+        channelOverwrites,
+      }),
+      member?.timeoutUntil,
+    ),
+    verificationBlock,
+  );
 
   const permissions = BitField.fromBits(permissionFlags, effectiveBits);
 

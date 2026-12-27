@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  smallint,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
@@ -26,6 +27,7 @@ export const spacesTable = pgTable(
     banner: text(),
     bannerColor: text(),
     inviteBackground: text(),
+    guideBanner: text(),
     locale: text(),
     traits: jsonb().$type<APISpaceTrait[]>().notNull().default([]),
     links: jsonb().$type<APISpaceLink[]>().notNull().default([]),
@@ -36,6 +38,13 @@ export const spacesTable = pgTable(
     vanityCode: text().unique(),
     vanityUses: integer().default(0).notNull(),
     vanityChannelId: bigint({ mode: "bigint" }),
+
+    systemChannelId: bigint({ mode: "bigint" }),
+    rulesChannelId: bigint({ mode: "bigint" }),
+    rulesScreeningEnabled: boolean().notNull().default(false),
+    systemChannelFlags: integer().notNull().default(0),
+    verificationLevel: smallint().notNull().default(0),
+    defaultNotificationLevel: smallint().notNull().default(1),
 
     createdAt: timestamp({ withTimezone: true, mode: "date" })
       .notNull()

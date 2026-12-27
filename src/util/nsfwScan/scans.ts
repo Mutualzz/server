@@ -89,6 +89,9 @@ export const GIF_TYPE = "image/gif";
 const isScannableType = (contentType: string) =>
   contentType.startsWith("image/") || isVideoType(contentType);
 
+export const isGifLike = (attachment: APIAttachment) =>
+  attachment.contentType === GIF_TYPE || attachment.animated === true;
+
 export const gifEmbedFromAttachment = (
   gif: APIAttachment,
 ): APIMessageEmbed => ({
@@ -99,6 +102,7 @@ export const gifEmbedFromAttachment = (
   title: gif.filename,
   spoiler: gif.spoiler,
   ...(gif.nsfw ? { nsfw: true } : {}),
+  ...(gif.original ? { original: gif.original } : {}),
 });
 
 export const prepareUploadedMedia = (
@@ -109,25 +113,17 @@ export const prepareUploadedMedia = (
     const attachments = holdScannableAttachments(uploaded);
     return {
       attachments: attachments.filter(
-        (attachment) =>
-          attachment.contentType !== GIF_TYPE || attachment.nsfwStatus,
+        (attachment) => !isGifLike(attachment) || attachment.nsfwStatus,
       ),
       gifEmbeds: attachments
-        .filter(
-          (attachment) =>
-            attachment.contentType === GIF_TYPE && !attachment.nsfwStatus,
-        )
+        .filter((attachment) => isGifLike(attachment) && !attachment.nsfwStatus)
         .map(gifEmbedFromAttachment),
     };
   }
 
   return {
-    attachments: uploaded.filter(
-      (attachment) => attachment.contentType !== GIF_TYPE,
-    ),
-    gifEmbeds: uploaded
-      .filter((attachment) => attachment.contentType === GIF_TYPE)
-      .map(gifEmbedFromAttachment),
+    attachments: uploaded.filter((attachment) => !isGifLike(attachment)),
+    gifEmbeds: uploaded.filter(isGifLike).map(gifEmbedFromAttachment),
   };
 };
 
@@ -245,21 +241,53 @@ const scoreFile = async (filePath: string, contentType: string) => {
   );
 };
 
-const moveToRemoved = async (scan: NsfwScanRow) => {
-  const fileName = scan.objectKey.split("/").pop() ?? "file";
-  const removedKey = `${REMOVED_PREFIX}/${scan.id}/${fileName}`;
-
+export const moveObject = async (fromKey: string, toKey: string) => {
   await s3Client.send(
     new CopyObjectCommand({
       Bucket: bucketName,
-      CopySource: `${bucketName}/${scan.objectKey}`,
-      Key: removedKey,
+      CopySource: `${bucketName}/${fromKey}`,
+      Key: toKey,
     }),
   );
   await s3Client.send(
-    new DeleteObjectCommand({ Bucket: bucketName, Key: scan.objectKey }),
+    new DeleteObjectCommand({ Bucket: bucketName, Key: fromKey }),
   );
+};
 
+export const originalFileKeys = (
+  scanId: bigint,
+  attachment: APIAttachment | null,
+) => {
+  const objectKey = attachment?.original
+    ? attachmentObjectKey(attachment.original.url)
+    : null;
+  if (!objectKey) return null;
+  return {
+    objectKey,
+    removedKey: `${REMOVED_PREFIX}/${scanId}/original/${objectKey.split("/").pop()}`,
+  };
+};
+
+const moveOriginalToRemoved = async (
+  scan: NsfwScanRow,
+  attachment: APIAttachment,
+) => {
+  const keys = originalFileKeys(scan.id, attachment);
+  if (!keys) return;
+  try {
+    await moveObject(keys.objectKey, keys.removedKey);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "NoSuchKey") throw error;
+  }
+};
+
+const moveToRemoved = async (scan: NsfwScanRow, attachment: APIAttachment) => {
+  await moveOriginalToRemoved(scan, attachment);
+
+  const fileName = scan.objectKey.split("/").pop() ?? "file";
+  const removedKey = `${REMOVED_PREFIX}/${scan.id}/${fileName}`;
+
+  await moveObject(scan.objectKey, removedKey);
   return removedKey;
 };
 
@@ -311,7 +339,7 @@ const changeAttachment = async (
   )
     return { original, changed: null, removedKey: undefined };
 
-  if (verdict === "clean" && original.contentType === GIF_TYPE)
+  if (verdict === "clean" && isGifLike(original))
     return {
       original,
       removedKey: undefined,
@@ -329,7 +357,7 @@ const changeAttachment = async (
   } else if (verdict === "review") {
     replacement = { ...original, nsfwStatus: "review" };
   } else {
-    removedKey = await moveToRemoved(scan);
+    removedKey = await moveToRemoved(scan, original);
     replacement = {
       id: original.id,
       filename: original.filename,

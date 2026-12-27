@@ -21,7 +21,12 @@ import {
   usersTable,
 } from "@mutualzz/database";
 import { BCRYPT_SALT_ROUNDS } from "@mutualzz/rest/util";
-import { ChannelType, RelationshipType } from "@mutualzz/types";
+import {
+  ChannelType,
+  RelationshipType,
+  type APIProfileBlock,
+  type APIProfileMobileLayoutEntry,
+} from "@mutualzz/types";
 import { genRandColor, Snowflake, syncPostHashtags } from "@mutualzz/util";
 import { faker } from "@faker-js/faker";
 import bcrypt from "bcrypt";
@@ -50,114 +55,183 @@ const ACCENT_COLORS = [
   "#f39c12",
 ];
 
-const CURATED_POSTS: { authorOffset: number; content: string; hoursAgo: number }[] =
-  [
-    {
-      authorOffset: 0,
-      content:
-        "finally finished my commission piece 🎨 really happy with how the lighting turned out #art #commissions",
-      hoursAgo: 2,
-    },
-    {
-      authorOffset: 1,
-      content:
-        "who else is staying up way too late reading webtoons instead of sleeping",
-      hoursAgo: 5,
-    },
-    {
-      authorOffset: 2,
-      content:
-        "new playlist drop — all darkwave and synth this week. link in bio #music #playlist",
-      hoursAgo: 8,
-    },
-    {
-      authorOffset: 3,
-      content: "mutualzz voice hang last night was so good, we need to do that again",
-      hoursAgo: 12,
-    },
-    {
-      authorOffset: 4,
-      content:
-        "looking for moots who are into jrpg fanart and late-night gaming sessions 👾",
-      hoursAgo: 18,
-    },
-    {
-      authorOffset: 0,
-      content:
-        "slow morning coffee + sketching characters for a personal project ☕ #art",
-      hoursAgo: 26,
-    },
-    {
-      authorOffset: 5,
-      content: "just discovered an amazing ambient artist, my ears are blessed #music",
-      hoursAgo: 30,
-    },
-    {
-      authorOffset: 6,
-      content:
-        "hot take: the best communities are the small ones where everyone actually talks",
-      hoursAgo: 36,
-    },
-    {
-      authorOffset: 7,
-      content: "redid my profile layout, feeling cute might delete later ✨",
-      hoursAgo: 42,
-    },
-    {
-      authorOffset: 1,
-      content:
-        "working on a zine for next month — dm if you want to collab #art #zine",
-      hoursAgo: 50,
-    },
-    {
-      authorOffset: 8,
-      content: "anyone else prefer feed mode or spaces mode? I keep switching lol",
-      hoursAgo: 58,
-    },
-    {
-      authorOffset: 9,
-      content:
-        "shoutout to everyone who checked in on me this week, y'all are real ones 💜",
-      hoursAgo: 66,
-    },
-    {
-      authorOffset: 2,
-      content: "new sticker pack coming soon!! sneak peek in my space #creators",
-      hoursAgo: 74,
-    },
-    {
-      authorOffset: 0,
-      content:
-        "mutualzz is becoming my favorite place to post without the algorithm nonsense",
-      hoursAgo: 82,
-    },
-    {
-      authorOffset: 3,
-      content: "late night thought: friendship > follower count, always",
-      hoursAgo: 90,
-    },
-  ];
+const CURATED_POSTS: {
+  authorOffset: number;
+  content: string;
+  hoursAgo: number;
+}[] = [
+  {
+    authorOffset: 0,
+    content:
+      "finally finished my commission piece 🎨 really happy with how the lighting turned out #art #commissions",
+    hoursAgo: 2,
+  },
+  {
+    authorOffset: 1,
+    content:
+      "who else is staying up way too late reading webtoons instead of sleeping",
+    hoursAgo: 5,
+  },
+  {
+    authorOffset: 2,
+    content:
+      "new playlist drop — all darkwave and synth this week. link in bio #music #playlist",
+    hoursAgo: 8,
+  },
+  {
+    authorOffset: 3,
+    content:
+      "mutualzz voice hang last night was so good, we need to do that again",
+    hoursAgo: 12,
+  },
+  {
+    authorOffset: 4,
+    content:
+      "looking for moots who are into jrpg fanart and late-night gaming sessions 👾",
+    hoursAgo: 18,
+  },
+  {
+    authorOffset: 0,
+    content:
+      "slow morning coffee + sketching characters for a personal project ☕ #art",
+    hoursAgo: 26,
+  },
+  {
+    authorOffset: 5,
+    content:
+      "just discovered an amazing ambient artist, my ears are blessed #music",
+    hoursAgo: 30,
+  },
+  {
+    authorOffset: 6,
+    content:
+      "hot take: the best communities are the small ones where everyone actually talks",
+    hoursAgo: 36,
+  },
+  {
+    authorOffset: 7,
+    content: "redid my profile layout, feeling cute might delete later ✨",
+    hoursAgo: 42,
+  },
+  {
+    authorOffset: 1,
+    content:
+      "working on a zine for next month — dm if you want to collab #art #zine",
+    hoursAgo: 50,
+  },
+  {
+    authorOffset: 8,
+    content:
+      "anyone else prefer feed mode or spaces mode? I keep switching lol",
+    hoursAgo: 58,
+  },
+  {
+    authorOffset: 9,
+    content:
+      "shoutout to everyone who checked in on me this week, y'all are real ones 💜",
+    hoursAgo: 66,
+  },
+  {
+    authorOffset: 2,
+    content: "new sticker pack coming soon!! sneak peek in my space #creators",
+    hoursAgo: 74,
+  },
+  {
+    authorOffset: 0,
+    content:
+      "mutualzz is becoming my favorite place to post without the algorithm nonsense",
+    hoursAgo: 82,
+  },
+  {
+    authorOffset: 3,
+    content: "late night thought: friendship > follower count, always",
+    hoursAgo: 90,
+  },
+];
 
-const SPACE_MESSAGES: { authorOffset: number; content: string; minutesAgo: number }[] =
-  [
-    { authorOffset: 1, content: "hey everyone! excited to be here 🎉", minutesAgo: 180 },
-    { authorOffset: 0, content: "welcome in! drop your latest project in #art-share", minutesAgo: 175 },
-    { authorOffset: 2, content: "just posted a new track in #music, would love feedback", minutesAgo: 120 },
-    { authorOffset: 4, content: "this space already feels so cozy", minutesAgo: 90 },
-    { authorOffset: 3, content: "anyone free for voice later tonight?", minutesAgo: 45 },
-    { authorOffset: 5, content: "I'm down! been wanting to test the voice channels", minutesAgo: 40 },
-    { authorOffset: 0, content: "same, let's do 9pm?", minutesAgo: 35 },
-  ];
+const SPACE_MESSAGES: {
+  authorOffset: number;
+  content: string;
+  minutesAgo: number;
+}[] = [
+  {
+    authorOffset: 1,
+    content: "hey everyone! excited to be here 🎉",
+    minutesAgo: 180,
+  },
+  {
+    authorOffset: 0,
+    content: "welcome in! drop your latest project in #art-share",
+    minutesAgo: 175,
+  },
+  {
+    authorOffset: 2,
+    content: "just posted a new track in #music, would love feedback",
+    minutesAgo: 120,
+  },
+  {
+    authorOffset: 4,
+    content: "this space already feels so cozy",
+    minutesAgo: 90,
+  },
+  {
+    authorOffset: 3,
+    content: "anyone free for voice later tonight?",
+    minutesAgo: 45,
+  },
+  {
+    authorOffset: 5,
+    content: "I'm down! been wanting to test the voice channels",
+    minutesAgo: 40,
+  },
+  { authorOffset: 0, content: "same, let's do 9pm?", minutesAgo: 35 },
+];
 
-const DM_MESSAGES: { fromHero: boolean; content: string; minutesAgo: number }[] = [
-  { fromHero: false, content: "yooo did you see the new profile widgets?", minutesAgo: 60 },
-  { fromHero: true, content: "yes!! the music block is so clean now", minutesAgo: 55 },
-  { fromHero: false, content: "right? I spent way too long customizing mine lol", minutesAgo: 50 },
-  { fromHero: true, content: "worth it though, yours looks amazing", minutesAgo: 45 },
-  { fromHero: false, content: "thanks 🥹 we should collab on something soon", minutesAgo: 40 },
-  { fromHero: true, content: "absolutely — I have a zine idea actually", minutesAgo: 35 },
-  { fromHero: false, content: "say less, send details whenever", minutesAgo: 30 },
-  { fromHero: true, content: "will do! also are you joining voice tonight?", minutesAgo: 25 },
+const DM_MESSAGES: {
+  fromHero: boolean;
+  content: string;
+  minutesAgo: number;
+}[] = [
+  {
+    fromHero: false,
+    content: "yooo did you see the new profile widgets?",
+    minutesAgo: 60,
+  },
+  {
+    fromHero: true,
+    content: "yes!! the music block is so clean now",
+    minutesAgo: 55,
+  },
+  {
+    fromHero: false,
+    content: "right? I spent way too long customizing mine lol",
+    minutesAgo: 50,
+  },
+  {
+    fromHero: true,
+    content: "worth it though, yours looks amazing",
+    minutesAgo: 45,
+  },
+  {
+    fromHero: false,
+    content: "thanks 🥹 we should collab on something soon",
+    minutesAgo: 40,
+  },
+  {
+    fromHero: true,
+    content: "absolutely — I have a zine idea actually",
+    minutesAgo: 35,
+  },
+  {
+    fromHero: false,
+    content: "say less, send details whenever",
+    minutesAgo: 30,
+  },
+  {
+    fromHero: true,
+    content: "will do! also are you joining voice tonight?",
+    minutesAgo: 25,
+  },
 ];
 
 const DEMO_COMMENTS = [
@@ -277,11 +351,14 @@ async function seedPosts(users: SeededUser[]) {
         .onConflictDoNothing();
     }
 
-    await db.insert(postLikesTable).values({
-      postId,
-      userId: heroId,
-      createdAt: hoursAgoDate(1),
-    }).onConflictDoNothing();
+    await db
+      .insert(postLikesTable)
+      .values({
+        postId,
+        userId: heroId,
+        createdAt: hoursAgoDate(1),
+      })
+      .onConflictDoNothing();
   }
 
   for (let i = 0; i < 4; i++) {
@@ -472,101 +549,73 @@ async function seedDirectMessages(hero: SeededUser, friend: SeededUser) {
     }
   });
 
-  console.log(`Seeded DM thread between ${hero.username} and ${friend.username}.`);
+  console.log(
+    `Seeded DM thread between ${hero.username} and ${friend.username}.`,
+  );
 
   return channelId.toString();
 }
 
+const HERO_PROFILE_BLOCKS: APIProfileBlock[] = [
+  {
+    id: "bio",
+    type: "text",
+    x: 4,
+    y: 4,
+    width: 92,
+    height: 16,
+    zIndex: 1,
+    content:
+      "Welcome to my corner of Mutualzz. I post art, music finds, and late-night thoughts.",
+  },
+  {
+    id: "quote",
+    type: "quote",
+    x: 4,
+    y: 22,
+    width: 92,
+    height: 16,
+    zIndex: 2,
+    content: "Small communities hit different.",
+    variant: "accent",
+    attribution: "me, every day",
+  },
+  {
+    id: "links",
+    type: "links",
+    x: 4,
+    y: 40,
+    width: 45,
+    height: 16,
+    zIndex: 3,
+    links: [
+      { label: "Portfolio", url: "https://mutualzz.com" },
+      { label: "Commissions open", url: "https://mutualzz.com" },
+    ],
+  },
+];
+
+const HERO_MOBILE_LAYOUT: APIProfileMobileLayoutEntry[] = [
+  { id: "bio", size: "m", order: 0 },
+  { id: "quote", size: "m", order: 1 },
+  { id: "links", size: "s", order: 2 },
+];
+
 async function seedHeroProfile(hero: SeededUser) {
+  const heroProfile = {
+    configured: true,
+    backgroundColor: "#1a1020",
+    bio: "Building connections for alt communities ✨ Artist · night owl · coffee enthusiast",
+    blocks: HERO_PROFILE_BLOCKS,
+    mobileLayout: HERO_MOBILE_LAYOUT,
+  };
+
   await db
     .insert(userProfilesTable)
-    .values({
-      userId: hero.id,
-      configured: true,
-      backgroundColor: "#1a1020",
-      bio: "Building connections for alt communities ✨ Artist · night owl · coffee enthusiast",
-      mobileBlocks: [
-        {
-          id: "header",
-          type: "header",
-          size: "l",
-          order: 0,
-          bannerHeight: 180,
-        },
-        {
-          id: "bio",
-          type: "text",
-          size: "m",
-          order: 1,
-          content:
-            "Welcome to my corner of Mutualzz. I post art, music finds, and late-night thoughts.",
-        },
-        {
-          id: "quote",
-          type: "quote",
-          size: "m",
-          order: 2,
-          content: "Small communities hit different.",
-          variant: "accent",
-          attribution: "me, every day",
-        },
-        {
-          id: "links",
-          type: "links",
-          size: "s",
-          order: 3,
-          links: [
-            { label: "Portfolio", url: "https://mutualzz.com" },
-            { label: "Commissions open", url: "https://mutualzz.com" },
-          ],
-        },
-      ],
-      blocks: [],
-    })
+    .values({ userId: hero.id, ...heroProfile })
     .onConflictDoUpdate({
       target: userProfilesTable.userId,
-      set: {
-        configured: true,
-        backgroundColor: "#1a1020",
-        bio: "Building connections for alt communities ✨ Artist · night owl · coffee enthusiast",
-        mobileBlocks: [
-          {
-            id: "header",
-            type: "header",
-            size: "l",
-            order: 0,
-            bannerHeight: 180,
-          },
-          {
-            id: "bio",
-            type: "text",
-            size: "m",
-            order: 1,
-            content:
-              "Welcome to my corner of Mutualzz. I post art, music finds, and late-night thoughts.",
-          },
-          {
-            id: "quote",
-            type: "quote",
-            size: "m",
-            order: 2,
-            content: "Small communities hit different.",
-            variant: "accent",
-            attribution: "me, every day",
-          },
-          {
-            id: "links",
-            type: "links",
-            size: "s",
-            order: 3,
-            links: [
-              { label: "Portfolio", url: "https://mutualzz.com" },
-              { label: "Commissions open", url: "https://mutualzz.com" },
-            ],
-          },
-        ],
-        updatedAt: new Date(),
-      },
+      set: { ...heroProfile, updatedAt: new Date() },
     });
 
   console.log("Seeded hero profile.");
@@ -618,7 +667,10 @@ async function main() {
   const allUsers = [hero, ...friends];
 
   console.log("Creating friendships...");
-  await makeFriends(hero.id, friends.map((friend) => friend.id));
+  await makeFriends(
+    hero.id,
+    friends.map((friend) => friend.id),
+  );
 
   console.log("Seeding feed content...");
   const postIds = await seedPosts(allUsers);

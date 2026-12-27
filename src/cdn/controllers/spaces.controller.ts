@@ -136,6 +136,34 @@ export default class SpacesController {
     }
   }
 
+  static async getGuideBanner(req: Request, res: Response, next: NextFunction) {
+    try {
+      await sendWideSpaceImage("guideBanner", req, res);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getGuideResource(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      await sendWideSpaceImage("guideResource", req, res);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async getEventCover(req: Request, res: Response, next: NextFunction) {
+    try {
+      await sendWideSpaceImage("eventCover", req, res);
+    } catch (err) {
+      next(err);
+    }
+  }
+
   static async getIcon(req: Request, res: Response, next: NextFunction) {
     try {
       const { spaceId, icon } = spacesGetIconParams.parse(req.params);

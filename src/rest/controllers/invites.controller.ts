@@ -41,6 +41,12 @@ import {
   Snowflake,
 } from "@mutualzz/util";
 import {
+  auditReason,
+  createdAuditChanges,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+import {
   validateInviteBodyPatch,
   validateInviteBodyPost,
   validateInviteCodeParam,
@@ -395,6 +401,19 @@ export default class InvitesController {
         editSessionId,
       };
 
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "invite.create",
+        targetId: newInvite.code,
+        changes: createdAuditChanges(newInvite, [
+          "channelId",
+          "maxUses",
+          "expiresAt",
+        ]),
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Created).json(payload);
 
       fireAndForgetAll([
@@ -538,6 +557,8 @@ export default class InvitesController {
 
       const { maxUses, expiresAt } = validateInviteBodyPatch.parse(req.body);
 
+      const previousInvite = invite;
+
       invite = await execNormalized<APIInvite | null>(
         db
           .update(invitesTable)
@@ -565,6 +586,18 @@ export default class InvitesController {
           HttpStatusCode.InternalServerError,
           "Failed to update invite",
         );
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "invite.update",
+        targetId: code,
+        changes: diffAuditChanges(previousInvite, invite, [
+          "maxUses",
+          "expiresAt",
+        ]),
+        reason: auditReason(req),
+      });
 
       if (invite.uses > invite.maxUses && invite.maxUses !== 0) {
         await db
@@ -675,6 +708,15 @@ export default class InvitesController {
           ),
         );
 
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "invite.delete",
+        targetId: code,
+        metadata: { channelId: invite.channelId, inviterId: invite.inviterId },
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Success).json({
         code,
         spaceId,
@@ -736,6 +778,14 @@ export default class InvitesController {
       await db
         .delete(invitesTable)
         .where(eq(invitesTable.spaceId, BigInt(spaceId)));
+
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "invite.delete",
+        metadata: { all: true, count: existingInvites.length },
+        reason: auditReason(req),
+      });
 
       res.status(HttpStatusCode.Success).json({
         success: true,

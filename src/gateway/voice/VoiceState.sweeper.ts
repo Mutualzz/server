@@ -1,5 +1,6 @@
 import type { Snowflake } from "@mutualzz/types";
 import { redis } from "@mutualzz/util";
+import { recordVoiceSession } from "@mutualzz/util/spaceInsights";
 import { CallService } from "../call/Call.service";
 import { VoiceStateService } from "./VoiceState.service";
 import {
@@ -68,6 +69,7 @@ export class VoiceStateSweeper {
             spaceId: Snowflake | null;
             channelId: Snowflake | null;
             updatedAt?: number;
+            joinedAt?: number;
           };
 
           const ageMs = Date.now() - Number(last.updatedAt ?? 0);
@@ -81,6 +83,12 @@ export class VoiceStateSweeper {
           }
 
           if (last.channelId) {
+            if (last.joinedAt)
+              recordVoiceSession(
+                { userId, ...last },
+                Number(last.updatedAt ?? Date.now()),
+              );
+
             await redis.srem(
               voiceScopeKey(last.spaceId ?? null, last.channelId),
               userId,

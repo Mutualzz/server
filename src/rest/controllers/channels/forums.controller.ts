@@ -25,6 +25,11 @@ import {
 } from "@mutualzz/util";
 import { bigintArray } from "@mutualzz/util/bigintArray";
 import {
+  auditReason,
+  diffAuditChanges,
+  recordSpaceAudit,
+} from "@mutualzz/util/spaceAuditLog";
+import {
   assertPostTags,
   emitForumUpdate,
   getForumSettingsRow,
@@ -55,6 +60,7 @@ import {
 } from "@mutualzz/validators";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
+import { enforceAutoMod } from "@mutualzz/util/automod/enforce.ts";
 
 const assertReactionEmoji = async (emojiId: string, spaceId: string) => {
   const expression = await getExpression(emojiId);
@@ -144,6 +150,7 @@ export default class ForumsController {
             ? currentFlags | channelFlags.RequireTag
             : currentFlags & ~channelFlags.RequireTag;
       const flagsChanged = nextFlags !== currentFlags;
+      const previousForum = await loadForum(forum.id);
 
       await db.transaction(async (tx) => {
         if (Object.keys(settingsChanges).length > 0)
@@ -223,6 +230,36 @@ export default class ForumsController {
       });
 
       const updatedForum = await emitForumUpdate(forum.id);
+
+      if (forum.spaceId)
+        recordSpaceAudit({
+          spaceId: forum.spaceId,
+          actorId: user.id,
+          action: "channel.update",
+          targetId: forum.id,
+          changes: diffAuditChanges(
+            {
+              ...previousForum,
+              requireTag: (currentFlags & channelFlags.RequireTag) !== 0n,
+            },
+            {
+              ...updatedForum,
+              requireTag: (nextFlags & channelFlags.RequireTag) !== 0n,
+            },
+            [
+              "defaultReactionEmojiId",
+              "defaultReactionEmojiName",
+              "defaultSortOrder",
+              "defaultLayout",
+              "defaultThreadRateLimitPerUser",
+              "tags",
+              "requireTag",
+            ],
+          ),
+          metadata: { name: forum.name },
+          reason: auditReason(req),
+        });
+
       res.status(HttpStatusCode.Success).json(updatedForum);
 
       if (flagsChanged) {
@@ -296,6 +333,23 @@ export default class ForumsController {
       const forumSlowmode = await isSlowmodeActiveFor(forum, user.id);
       if (forumSlowmode) await assertSlowmodeReady(forum.id, user.id);
 
+      if (forum.spaceId) {
+        await enforceAutoMod({
+          spaceId: forum.spaceId,
+          author: user,
+          source: "forum_post_title",
+          content: name,
+          channelId: forum.id,
+        });
+        await enforceAutoMod({
+          spaceId: forum.spaceId,
+          author: user,
+          source: "message",
+          content: messageBody.content,
+          channelId: forum.id,
+        });
+      }
+
       const settings = await getForumSettingsRow(forum.id);
       const threadId = Snowflake.generate();
 
@@ -332,6 +386,7 @@ export default class ForumsController {
         messageId: threadId,
         skipSlowmode: true,
         forumPostStarter: true,
+        skipAutoMod: true,
       });
       createdThreadId = null;
 
