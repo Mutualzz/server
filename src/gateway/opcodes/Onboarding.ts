@@ -46,7 +46,10 @@ export async function onOnboardingUpdate(
   try {
     const [settingsRow] = await db
       .update(userSettingsTable)
-      .set({ onboardingStep: step })
+      .set({
+        onboardingStep: step,
+        ...(step === null ? { showTour: true } : {}),
+      })
       .where(
         and(
           eq(userSettingsTable.userId, BigInt(userId)),
