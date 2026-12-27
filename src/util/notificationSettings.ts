@@ -12,9 +12,15 @@ import {
   isNotificationMuteActive,
   resolveEffectiveNotificationLevel,
   ReadStateType,
+  type ChannelType,
 } from "@mutualzz/types";
 import { and, eq, ne, sql } from "drizzle-orm";
 import { bigintArray } from "./bigintArray.ts";
+import { getSpace } from "./Helpers.ts";
+import {
+  getChannelFollowTarget,
+  getHiddenChannelUserIds,
+} from "./channelFollows.ts";
 
 export function serializeReadState(row: {
   channelId: bigint;
@@ -40,16 +46,14 @@ export function serializeReadState(row: {
     flags: row.flags,
     type: row.type,
     notificationLevel:
-      row.notificationLevel == null
-        ? null
-        : (row.notificationLevel),
+      row.notificationLevel == null ? null : row.notificationLevel,
     mutedUntil: row.mutedUntil,
   };
 }
 
 export function serializeSpaceNotificationSettings(row: {
   spaceId: bigint;
-  level: number;
+  level: number | null;
   mutedUntil: Date | null;
   suppressEveryone: boolean;
   suppressRoles: boolean;
@@ -77,7 +81,7 @@ export async function getSpaceNotificationSettings(
   if (!row) {
     return {
       spaceId,
-      level: DEFAULT_NOTIFICATION_LEVEL,
+      level: null,
       mutedUntil: null,
       suppressEveryone: false,
       suppressRoles: false,
@@ -108,31 +112,27 @@ export async function upsertSpaceNotificationSettings(
     suppressRoles: boolean;
   }>,
 ): Promise<APISpaceNotificationSettings> {
-  const existing = await db.query.spaceMemberNotificationSettingsTable.findFirst(
-    {
+  const existing =
+    await db.query.spaceMemberNotificationSettingsTable.findFirst({
       where: and(
         eq(spaceMemberNotificationSettingsTable.userId, BigInt(userId)),
         eq(spaceMemberNotificationSettingsTable.spaceId, BigInt(spaceId)),
       ),
-    },
-  );
+    });
 
   const [row] = await db
     .insert(spaceMemberNotificationSettingsTable)
     .values({
       userId: BigInt(userId),
       spaceId: BigInt(spaceId),
-      level: patch.level ?? existing?.level ?? DEFAULT_NOTIFICATION_LEVEL,
+      level: patch.level ?? existing?.level ?? null,
       mutedUntil:
         patch.mutedUntil !== undefined
           ? patch.mutedUntil
           : (existing?.mutedUntil ?? null),
       suppressEveryone:
-        patch.suppressEveryone ??
-        existing?.suppressEveryone ??
-        false,
-      suppressRoles:
-        patch.suppressRoles ?? existing?.suppressRoles ?? false,
+        patch.suppressEveryone ?? existing?.suppressEveryone ?? false,
+      suppressRoles: patch.suppressRoles ?? existing?.suppressRoles ?? false,
       updatedAt: new Date(),
     })
     .onConflictDoUpdate({
@@ -162,45 +162,65 @@ export async function upsertSpaceNotificationSettings(
 interface ResolvedChannelNotification {
   level: NotificationLevel;
   suppress: NotificationSuppressOptions;
+  hidden: boolean;
 }
 
 export async function resolveChannelNotificationsForUsers(
   userIds: string[],
   channelId: string,
   spaceId: string | null | undefined,
+  channel?: { type: ChannelType; parentId?: string | null },
 ): Promise<Map<string, ResolvedChannelNotification>> {
   const resolved = new Map<string, ResolvedChannelNotification>();
   if (userIds.length === 0) return resolved;
 
   const ids = bigintArray(userIds);
 
-  const [readStateRows, spaceSettingRows] = await Promise.all([
-    db
-      .select({
-        userId: readStatesTable.userId,
-        notificationLevel: readStatesTable.notificationLevel,
-        mutedUntil: readStatesTable.mutedUntil,
-      })
-      .from(readStatesTable)
-      .where(
-        and(
-          eq(readStatesTable.channelId, BigInt(channelId)),
-          eq(readStatesTable.type, ReadStateType.Messages),
-          sql`${readStatesTable.userId} = ANY(${ids})`,
+  const hiddenUserIdsPromise =
+    spaceId && channel
+      ? getChannelFollowTarget({ id: channelId, ...channel }).then((target) =>
+          getHiddenChannelUserIds(
+            userIds,
+            spaceId,
+            target.channelId,
+            target.parentId,
+          ),
+        )
+      : Promise.resolve(new Set<string>());
+
+  const [readStateRows, spaceSettingRows, space, hiddenUserIds] =
+    await Promise.all([
+      db
+        .select({
+          userId: readStatesTable.userId,
+          notificationLevel: readStatesTable.notificationLevel,
+          mutedUntil: readStatesTable.mutedUntil,
+        })
+        .from(readStatesTable)
+        .where(
+          and(
+            eq(readStatesTable.channelId, BigInt(channelId)),
+            eq(readStatesTable.type, ReadStateType.Messages),
+            sql`${readStatesTable.userId} = ANY(${ids})`,
+          ),
         ),
-      ),
-    spaceId
-      ? db
-          .select()
-          .from(spaceMemberNotificationSettingsTable)
-          .where(
-            and(
-              eq(spaceMemberNotificationSettingsTable.spaceId, BigInt(spaceId)),
-              sql`${spaceMemberNotificationSettingsTable.userId} = ANY(${ids})`,
-            ),
-          )
-      : [],
-  ]);
+      spaceId
+        ? db
+            .select()
+            .from(spaceMemberNotificationSettingsTable)
+            .where(
+              and(
+                eq(
+                  spaceMemberNotificationSettingsTable.spaceId,
+                  BigInt(spaceId),
+                ),
+                sql`${spaceMemberNotificationSettingsTable.userId} = ANY(${ids})`,
+              ),
+            )
+        : [],
+      spaceId ? getSpace(spaceId) : null,
+      hiddenUserIdsPromise,
+    ]);
 
   const readStates = new Map(
     readStateRows.map((row) => [row.userId.toString(), row]),
@@ -216,6 +236,9 @@ export async function resolveChannelNotificationsForUsers(
     resolved.set(userId, {
       level: resolveEffectiveNotificationLevel({
         spaceLevel: settings?.level ?? null,
+        spaceDefaultLevel: spaceId
+          ? (space?.defaultNotificationLevel ?? null)
+          : NotificationLevel.All,
         spaceMutedUntil: settings?.mutedUntil ?? null,
         channelLevel: readState?.notificationLevel ?? null,
         channelMutedUntil: readState?.mutedUntil ?? null,
@@ -224,6 +247,7 @@ export async function resolveChannelNotificationsForUsers(
         suppressEveryone: settings?.suppressEveryone ?? false,
         suppressRoles: settings?.suppressRoles ?? false,
       },
+      hidden: hiddenUserIds.has(userId),
     });
   }
 
@@ -235,6 +259,10 @@ export async function getAllMessagePushRecipientIds(
   channelId: string,
   authorId: string,
 ): Promise<string[]> {
+  const space = await getSpace(spaceId);
+  const spaceDefaultLevel =
+    space?.defaultNotificationLevel ?? DEFAULT_NOTIFICATION_LEVEL;
+
   const rows = await db
     .selectDistinct({
       userId: spaceMembersTable.userId,
@@ -273,13 +301,15 @@ export async function getAllMessagePushRecipientIds(
       and(
         eq(spaceMembersTable.spaceId, BigInt(spaceId)),
         ne(spaceMembersTable.userId, BigInt(authorId)),
-        sql`coalesce(${readStatesTable.notificationLevel}, ${spaceMemberNotificationSettingsTable.level}, ${DEFAULT_NOTIFICATION_LEVEL}) = ${NotificationLevel.All}`,
+        sql`coalesce(${readStatesTable.notificationLevel}, ${spaceMemberNotificationSettingsTable.level}, ${spaceDefaultLevel}) = ${NotificationLevel.All}`,
       ),
     );
 
   return rows
     .filter(
-      (row) => resolveEffectiveNotificationLevel(row) === NotificationLevel.All,
+      (row) =>
+        resolveEffectiveNotificationLevel({ ...row, spaceDefaultLevel }) ===
+        NotificationLevel.All,
     )
     .map((row) => row.userId.toString());
 }

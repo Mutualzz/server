@@ -19,7 +19,7 @@ export const spaceMemberNotificationSettingsTable = pgTable(
     spaceId: bigint({ mode: "bigint" })
       .notNull()
       .references(() => spacesTable.id, { onDelete: "cascade" }),
-    level: smallint().notNull().default(1),
+    level: smallint(),
     mutedUntil: timestamp({ mode: "date", withTimezone: true }),
     suppressEveryone: boolean().notNull().default(false),
     suppressRoles: boolean().notNull().default(false),
