@@ -24,7 +24,6 @@ export const toSpaceProfileAssetSource = (
         | "displayNameStyle"
         | "profileMusic"
         | "blocks"
-        | "mobileBlocks"
       >
     | APISpaceMemberProfileSnapshot,
 ): ProfileAssetSource => ({
@@ -33,7 +32,6 @@ export const toSpaceProfileAssetSource = (
   displayNameStyle: source.displayNameStyle,
   profileMusic: source.profileMusic,
   blocks: source.blocks ?? [],
-  mobileBlocks: source.mobileBlocks ?? [],
   banner: "banner" in source ? source.banner : null,
   images: "avatar" in source && source.avatar ? [source.avatar] : [],
 });

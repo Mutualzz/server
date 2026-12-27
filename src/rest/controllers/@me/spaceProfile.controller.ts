@@ -7,7 +7,6 @@ import {
 } from "@mutualzz/database";
 import type {
   APIDisplayNameStyle,
-  APIMobileProfileBlock,
   APIProfileBlock,
   APIProfileTheme,
   APISpaceMemberProfile,
@@ -52,6 +51,11 @@ import {
   PROFILE_VERSION_LIMIT,
   resolveProfileMusic,
 } from "./profile.controller.ts";
+import {
+  filterMobileLayoutForBlocks,
+  normalizeMobileLayout,
+} from "../../../util/profileMobileLayout.ts";
+import { enforceAutoMod } from "@mutualzz/util/automod/enforce.ts";
 
 type SpaceProfileRow = typeof spaceMemberProfilesTable.$inferSelect;
 
@@ -114,7 +118,7 @@ const toAPISpaceProfile = (row: SpaceProfileRow): APISpaceMemberProfile => ({
   badgeSettings: row.badgeSettings,
   profileMusic: row.profileMusic,
   blocks: row.blocks,
-  mobileBlocks: row.mobileBlocks,
+  mobileLayout: row.mobileLayout,
   updatedAt: new Date(row.updatedAt),
 });
 
@@ -136,7 +140,7 @@ const emptySpaceProfile = (
   badgeSettings: null,
   profileMusic: null,
   blocks: null,
-  mobileBlocks: null,
+  mobileLayout: null,
   updatedAt: new Date(),
 });
 
@@ -156,7 +160,7 @@ const toSpaceProfileSnapshot = (
   badgeSettings: profile?.badgeSettings ?? null,
   profileMusic: profile?.profileMusic ?? null,
   blocks: profile?.blocks ?? null,
-  mobileBlocks: profile?.mobileBlocks ?? null,
+  mobileLayout: profile?.mobileLayout ?? null,
   nickname: memberFields.nickname,
   avatar: memberFields.avatar,
   banner: memberFields.banner,
@@ -202,11 +206,7 @@ const recordSpaceProfileVersion = async (
   return removedVersions.map((version) => version.snapshot);
 };
 
-const normalizeSpaceBlocks = <
-  Block extends APIProfileBlock | APIMobileProfileBlock,
->(
-  blocks: Block[],
-) =>
+const normalizeSpaceBlocks = (blocks: APIProfileBlock[]) =>
   blocks.map((block) => {
     if (block.type === "draw") {
       return {
@@ -276,22 +276,27 @@ export default class SpaceProfileController {
       const apiProfile = await hydrateSpaceProfileMusicPreviews(
         toAPISpaceProfile(profile),
       );
-      const [blocks, mobileBlocks] = await Promise.all([
+      const blocks =
         apiProfile.blocks && !isOwner
-          ? filterBlocksForViewer(apiProfile.blocks, String(userId), viewerId)
-          : apiProfile.blocks,
-        apiProfile.mobileBlocks && !isOwner
-          ? filterBlocksForViewer(
-              apiProfile.mobileBlocks,
+          ? await filterBlocksForViewer(
+              apiProfile.blocks,
               String(userId),
               viewerId,
             )
-          : apiProfile.mobileBlocks,
-      ]);
+          : apiProfile.blocks;
 
-      return res
-        .status(HttpStatusCode.Success)
-        .json({ ...apiProfile, blocks, mobileBlocks });
+      const mobileLayout =
+        apiProfile.mobileLayout && blocks
+          ? filterMobileLayoutForBlocks(apiProfile.mobileLayout, blocks)
+          : null;
+
+      const visibleProfile = {
+        ...apiProfile,
+        blocks,
+        mobileLayout,
+      };
+
+      return res.status(HttpStatusCode.Success).json(visibleProfile);
     } catch (err) {
       next(err);
     }
@@ -348,6 +353,21 @@ export default class SpaceProfileController {
         );
       }
 
+      if (nextMemberFields.nickname !== memberFields.nickname)
+        await enforceAutoMod({
+          spaceId: space.id,
+          author: user,
+          source: "nickname",
+          content: nextMemberFields.nickname,
+        });
+      if (nextMemberFields.bio !== memberFields.bio)
+        await enforceAutoMod({
+          spaceId: space.id,
+          author: user,
+          source: "bio",
+          content: nextMemberFields.bio,
+        });
+
       const profileMusicSent =
         body.profileMusicUrl !== undefined ||
         body.profileMusicTrackId !== undefined;
@@ -362,21 +382,22 @@ export default class SpaceProfileController {
           })
         : (existing?.profileMusic ?? null);
 
+      const sentBlocks =
+        body.blocks === undefined || body.blocks === null
+          ? body.blocks
+          : normalizeSpaceBlocks(body.blocks as APIProfileBlock[]);
       const blocks =
-        body.blocks === undefined
+        sentBlocks === undefined
           ? (existing?.blocks ?? null)
-          : body.blocks === null
-            ? null
-            : normalizeSpaceBlocks(body.blocks as APIProfileBlock[]);
+          : sentBlocks;
 
-      const mobileBlocks =
-        body.mobileBlocks === undefined
-          ? (existing?.mobileBlocks ?? null)
-          : body.mobileBlocks === null
-            ? null
-            : normalizeSpaceBlocks(
-                body.mobileBlocks as APIMobileProfileBlock[],
-              );
+      const requestedMobileLayout =
+        body.mobileLayout === undefined
+          ? (existing?.mobileLayout ?? null)
+          : body.mobileLayout;
+      const mobileLayout = blocks
+        ? normalizeMobileLayout(blocks, requestedMobileLayout ?? [])
+        : null;
 
       const backgroundImageFit =
         body.backgroundImageFit === undefined
@@ -414,7 +435,7 @@ export default class SpaceProfileController {
             : normalizeBadgeSettings(body.badgeSettings),
         profileMusic,
         blocks,
-        mobileBlocks,
+        mobileLayout,
         updatedAt: new Date(),
       };
 

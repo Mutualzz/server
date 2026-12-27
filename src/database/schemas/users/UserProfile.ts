@@ -8,8 +8,8 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 import type {
-  APIMobileProfileBlock,
   APIProfileBlock,
+  APIProfileMobileLayoutEntry,
   APIProfileMusic,
   APIProfileTheme,
   APIDisplayNameStyle,
@@ -47,7 +47,10 @@ export const userProfilesTable = pgTable("user_profiles", {
 
   blocks: jsonb().$type<APIProfileBlock[]>().notNull().default([]),
 
-  mobileBlocks: jsonb().$type<APIMobileProfileBlock[]>().notNull().default([]),
+  mobileLayout: jsonb()
+    .$type<APIProfileMobileLayoutEntry[]>()
+    .notNull()
+    .default([]),
 
   updatedAt: timestamp({ withTimezone: true, mode: "date" })
     .notNull()

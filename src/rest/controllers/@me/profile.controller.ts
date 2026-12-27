@@ -81,6 +81,10 @@ import {
   assertCanViewUserProfile,
 } from "@mutualzz/util/privacy.ts";
 import { normalizeBadgeSettings } from "@mutualzz/bitfield";
+import {
+  filterMobileLayoutForBlocks,
+  normalizeMobileLayout,
+} from "../../../util/profileMobileLayout.ts";
 
 const FONT_CONTENT_TYPES: Record<"woff2" | "woff" | "ttf" | "otf", string> = {
   woff2: "font/woff2",
@@ -140,7 +144,7 @@ const toProfileSnapshot = (
     badgeSettings: profile.badgeSettings,
     profileMusic: profile.profileMusic,
     blocks: profile.blocks,
-    mobileBlocks: profile.mobileBlocks,
+    mobileLayout: profile.mobileLayout,
   };
 };
 
@@ -212,7 +216,7 @@ const emptyProfile = (
   badgeSettings: null,
   profileMusic: null,
   blocks: [],
-  mobileBlocks: [],
+  mobileLayout: [],
   updatedAt: new Date(),
 });
 
@@ -292,21 +296,22 @@ export default class ProfileController {
     const apiProfile = await hydrateUserProfileMusicPreviews(
       toAPIUserProfile(profile, pronouns ?? null),
     );
-    const visibleProfile = includeHiddenBlocks
-      ? apiProfile
-      : {
-          ...apiProfile,
-          blocks: await filterBlocksForViewer(
-            apiProfile.blocks,
-            userId,
-            viewerId,
-          ),
-          mobileBlocks: await filterBlocksForViewer(
-            apiProfile.mobileBlocks,
-            userId,
-            viewerId,
-          ),
-        };
+    let visibleProfile = apiProfile;
+    if (!includeHiddenBlocks) {
+      const visibleBlocks = await filterBlocksForViewer(
+        apiProfile.blocks,
+        userId,
+        viewerId,
+      );
+      visibleProfile = {
+        ...apiProfile,
+        blocks: visibleBlocks,
+        mobileLayout: filterMobileLayoutForBlocks(
+          apiProfile.mobileLayout ?? [],
+          visibleBlocks,
+        ),
+      };
+    }
 
     return res.status(HttpStatusCode.Success).json(visibleProfile);
   }
@@ -404,18 +409,9 @@ export default class ProfileController {
         return block;
       });
 
-      const normalizedMobileBlocks = body.mobileBlocks.map((block) => {
-        if (block.type === "draw") {
-          return {
-            ...block,
-            svgData: block.svgData ?? null,
-            paths: block.paths ?? null,
-            backgroundColor: block.backgroundColor ?? null,
-          };
-        }
-
-        return block;
-      });
+      const savedBlocks = normalizedBlocks;
+      const requestedMobileLayout =
+        body.mobileLayout ?? existing?.mobileLayout ?? [];
 
       const pronouns =
         body.pronouns === undefined ? (user.pronouns ?? null) : body.pronouns;
@@ -457,10 +453,10 @@ export default class ProfileController {
             ? (existing?.badgeSettings ?? null)
             : normalizeBadgeSettings(body.badgeSettings),
         profileMusic,
-        blocks: normalizedBlocks,
-        mobileBlocks: normalizedMobileBlocks,
+        blocks: savedBlocks,
+        mobileLayout: normalizeMobileLayout(savedBlocks, requestedMobileLayout),
         configured: isConfigured({
-          blocks: normalizedBlocks,
+          blocks: savedBlocks,
           backgroundColor: body.backgroundColor ?? null,
           backgroundImage: body.backgroundImage ?? null,
           banner: body.banner ?? null,

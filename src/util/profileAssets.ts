@@ -4,7 +4,7 @@ import {
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
 import type {
-  APIMobileProfileBlock,
+  APIProfileMobileLayoutEntry,
   APIProfileBlock,
   APIProfileMusic,
   APIProfileTheme,
@@ -64,7 +64,7 @@ export interface UserProfileRow {
   badgeSettings: APIBadgeSettings | null;
   profileMusic: APIProfileMusic | null;
   blocks: APIProfileBlock[];
-  mobileBlocks: APIMobileProfileBlock[];
+  mobileLayout: APIProfileMobileLayoutEntry[];
   updatedAt: Date;
 }
 
@@ -99,7 +99,7 @@ export function mapUserProfileRow(
     badgeSettings: row.badgeSettings,
     profileMusic: row.profileMusic,
     blocks,
-    mobileBlocks: row.mobileBlocks ?? [],
+    mobileLayout: row.mobileLayout ?? [],
     updatedAt: row.updatedAt,
   };
 }
@@ -118,7 +118,6 @@ export interface ProfileAssetSource {
   displayNameStyle?: APIDisplayNameStyle | null;
   profileMusic?: APIProfileMusic | null;
   blocks?: APIProfileBlock[] | unknown[];
-  mobileBlocks?: APIMobileProfileBlock[] | unknown[];
 }
 
 export const isProfileAssetHash = (
@@ -225,13 +224,6 @@ export const collectProfileAssetRefs = (
 
     const blockFontRef = parseFontRef(candidate.appearance?.font);
     if (blockFontRef) fonts.add(`${blockFontRef.hash}.${blockFontRef.ext}`);
-  }
-
-  for (const block of profile.mobileBlocks ?? []) {
-    const candidate = block as { type?: string; src?: string };
-    if (candidate.type === "image" && isProfileAssetHash(candidate.src)) {
-      images.add(candidate.src);
-    }
   }
 
   return { images, music, fonts };
