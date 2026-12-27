@@ -13,7 +13,7 @@ import { parseOrBadRequest } from "@mutualzz/rest/util/Validation";
 import { and, desc, eq, ilike, notInArray, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
-  requireBridgeAdmin,
+  requireBridgePermission,
   requireSpaceBridge,
 } from "@mutualzz/rest/util/Bridges.ts";
 
@@ -21,7 +21,7 @@ export default class SpaceBridgeInventoriesController {
   static async getInventory(req: Request, res: Response, next: NextFunction) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(req, bridge, "ManageMinecraftInventories");
 
       const { minecraftUuid } = parseOrBadRequest(
         bridgeInventoryParams,
@@ -54,7 +54,7 @@ export default class SpaceBridgeInventoriesController {
   ) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(req, bridge, "ManageMinecraftInventories");
 
       const { minecraftUuid } = parseOrBadRequest(
         bridgeInventoryParams,
@@ -86,7 +86,12 @@ export default class SpaceBridgeInventoriesController {
   ) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(
+        req,
+        bridge,
+        "ManageMinecraftInventories",
+        "BanMinecraftPlayers",
+      );
       const { limit, offset, q, offline } = bridgeKnownPlayersQuery.parse(
         req.query,
       );

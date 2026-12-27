@@ -49,18 +49,22 @@ export const handleLink = async (
   }
 
   const existing = await findLinkByUuid(uuid);
-  if (existing) {
+  const sendAlreadyLinked = (userId: bigint, minecraftName: string) =>
     sendToSocket(session.socket, {
       op: "dispatch",
       t: "LINK_RESULT",
       d: {
         ok: true,
         alreadyLinked: true,
-        userId: existing.userId.toString(),
+        userId: userId.toString(),
         minecraftUuid: uuid,
-        minecraftName: existing.minecraftName,
+        minecraftName,
+        message: "This Minecraft account is already linked to Mutualzz",
       },
     });
+
+  if (existing && !code) {
+    sendAlreadyLinked(existing.userId, existing.minecraftName);
     return;
   }
 
@@ -77,6 +81,11 @@ export const handleLink = async (
       where: eq(minecraftLinkCodesTable.code, code),
     });
 
+    if (existing && row?.userId === existing.userId) {
+      sendAlreadyLinked(existing.userId, existing.minecraftName);
+      return;
+    }
+
     if (
       !row ||
       row.usedAt ||
@@ -86,6 +95,13 @@ export const handleLink = async (
     ) {
       await recordFailedLinkCode(session.bridgeId);
       fail("Invalid or expired code");
+      return;
+    }
+
+    if (existing) {
+      fail(
+        "This Minecraft account is linked to another Mutualzz user. Unlink it there first.",
+      );
       return;
     }
 

@@ -14,6 +14,7 @@ import {
 } from "@mutualzz/minecraft";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { Snowflake } from "@mutualzz/util";
+import { recordSpaceAudit } from "@mutualzz/util/spaceAuditLog";
 import {
   bridgeInventoryParams,
   bridgeModerationBody,
@@ -22,7 +23,8 @@ import { parseOrBadRequest } from "@mutualzz/rest/util/Validation";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import {
-  requireBridgeAdmin,
+  requireBridgePermission,
+  requireOutranksPlayer,
   requireSpaceBridge,
 } from "@mutualzz/rest/util/Bridges.ts";
 
@@ -30,10 +32,16 @@ export default class SpaceBridgeModerationController {
   static async kickPlayer(req: Request, res: Response, next: NextFunction) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(req, bridge, "KickMinecraftPlayers");
       const { minecraftUuid } = parseOrBadRequest(
         bridgeInventoryParams,
         req.params,
+      );
+      await requireOutranksPlayer(
+        req,
+        bridge,
+        minecraftUuid,
+        "KickMinecraftPlayers",
       );
       const { reason } = parseOrBadRequest(
         bridgeModerationBody,
@@ -58,6 +66,14 @@ export default class SpaceBridgeModerationController {
         "kick",
         { uuid: online.uuid, name: online.name, reason },
       );
+      recordSpaceAudit({
+        spaceId: String(req.params.spaceId),
+        actorId: req.user.id,
+        action: "bridge.player_kick",
+        targetId: minecraftUuid,
+        metadata: { minecraftName: online.name },
+        reason: reason ?? null,
+      });
       res.json({ results });
     } catch (error) {
       next(error);
@@ -67,10 +83,16 @@ export default class SpaceBridgeModerationController {
   static async banPlayer(req: Request, res: Response, next: NextFunction) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(req, bridge, "BanMinecraftPlayers");
       const { minecraftUuid } = parseOrBadRequest(
         bridgeInventoryParams,
         req.params,
+      );
+      await requireOutranksPlayer(
+        req,
+        bridge,
+        minecraftUuid,
+        "BanMinecraftPlayers",
       );
       const { reason } = parseOrBadRequest(
         bridgeModerationBody,
@@ -134,6 +156,14 @@ export default class SpaceBridgeModerationController {
         results.filter((result) => result.ok).map((result) => result.serverId),
       );
       AppBridgePeer.emitBridgeServersUpdate(bridgeId, { bans: true });
+      recordSpaceAudit({
+        spaceId: String(req.params.spaceId),
+        actorId: req.user.id,
+        action: "bridge.player_ban",
+        targetId: minecraftUuid,
+        metadata: { minecraftName: name },
+        reason: reason ?? null,
+      });
       res.json({ results });
     } catch (error) {
       next(error);
@@ -143,7 +173,7 @@ export default class SpaceBridgeModerationController {
   static async unbanPlayer(req: Request, res: Response, next: NextFunction) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(req, bridge, "BanMinecraftPlayers");
       const { minecraftUuid } = parseOrBadRequest(
         bridgeInventoryParams,
         req.params,
@@ -186,6 +216,14 @@ export default class SpaceBridgeModerationController {
         bans: true,
       });
 
+      recordSpaceAudit({
+        spaceId: String(req.params.spaceId),
+        actorId: req.user.id,
+        action: "bridge.player_unban",
+        targetId: minecraftUuid,
+        metadata: { minecraftName: lifted.minecraftName },
+      });
+
       res.json({ results });
     } catch (error) {
       next(error);
@@ -195,7 +233,7 @@ export default class SpaceBridgeModerationController {
   static async listBans(req: Request, res: Response, next: NextFunction) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(req, bridge, "BanMinecraftPlayers");
 
       const rows = await db
         .select({

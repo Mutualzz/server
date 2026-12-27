@@ -1,10 +1,10 @@
 import { bridgesTable, db } from "@mutualzz/database";
 import {
   BridgeRemote,
-  bridgeRoleForUser,
   InventoryEditError,
-  isBridgeMember,
   unwrapInventoryResult,
+  userHasBridgePermission,
+  userOutranksPlayer,
 } from "@mutualzz/minecraft";
 import type { GatewayPayload } from "@mutualzz/types";
 import {
@@ -21,17 +21,16 @@ type AckResult =
   | ({ ok: true } & Record<string, unknown>)
   | { ok: false; message: string };
 
-const isBridgeAdmin = async (userId: string, bridgeId: string) => {
+const EDIT_PERMISSION = "ManageMinecraftInventories";
+
+const findEditableBridge = async (userId: string, bridgeId: string) => {
   const bridge = await db.query.bridgesTable.findFirst({
     where: eq(bridgesTable.id, BigInt(bridgeId)),
   });
-  if (!bridge) return false;
-  const role = await bridgeRoleForUser(
-    userId,
-    bridge,
-    await isBridgeMember(bridge.id, BigInt(userId)),
-  );
-  return role === "admin";
+  if (!bridge) return null;
+  return (await userHasBridgePermission(userId, bridge, EDIT_PERMISSION))
+    ? bridge
+    : null;
 };
 
 const ack = (socket: WebSocket, nonce: string, result: AckResult) =>
@@ -52,22 +51,26 @@ const ackInvalid = async (socket: WebSocket, d: unknown) => {
   }
 };
 
-const runAsAdmin = async (
+const runAsInventoryManager = async (
   socket: WebSocket,
   nonce: string,
   bridgeId: string,
-  action: (userId: string) => Promise<Record<string, unknown>>,
+  action: (
+    userId: string,
+    bridge: typeof bridgesTable.$inferSelect,
+  ) => Promise<Record<string, unknown>>,
 ) => {
   const { userId } = socket;
   if (!userId) return;
 
-  if (!(await isBridgeAdmin(userId, bridgeId))) {
+  const bridge = await findEditableBridge(userId, bridgeId);
+  if (!bridge) {
     await ack(socket, nonce, { ok: false, message: "Missing permissions" });
     return;
   }
 
   try {
-    await ack(socket, nonce, { ok: true, ...(await action(userId)) });
+    await ack(socket, nonce, { ok: true, ...(await action(userId, bridge)) });
   } catch (error) {
     if (!(error instanceof InventoryEditError)) throw error;
     await ack(socket, nonce, { ok: false, message: error.message });
@@ -79,7 +82,16 @@ export async function onInventoryEdit(this: WebSocket, { d }: GatewayPayload) {
   if (!parsed.success) return ackInvalid(this, d);
   const { nonce, bridgeId, minecraftUuid, serverId, op } = parsed.data;
 
-  await runAsAdmin(this, nonce, bridgeId, async (userId) => {
+  await runAsInventoryManager(this, nonce, bridgeId, async (userId, bridge) => {
+    if (
+      !(await userOutranksPlayer(
+        userId,
+        bridge,
+        minecraftUuid,
+        EDIT_PERMISSION,
+      ))
+    )
+      throw new InventoryEditError("Role hierarchy prevents this action");
     const edit = unwrapInventoryResult(
       await BridgeRemote.createInventoryEdit({
         bridgeId,
@@ -101,7 +113,7 @@ export async function onInventoryEditCancel(
   if (!parsed.success) return ackInvalid(this, d);
   const { nonce, bridgeId, editId } = parsed.data;
 
-  await runAsAdmin(this, nonce, bridgeId, async () => ({
+  await runAsInventoryManager(this, nonce, bridgeId, async () => ({
     cancelled: unwrapInventoryResult(
       await BridgeRemote.cancelInventoryEdit(bridgeId, editId),
     ),

@@ -6,11 +6,12 @@ import {
 } from "@mutualzz/database";
 import {
   BridgeRemote,
-  bridgeRoleForUser,
   isBridgeMember,
   MinecraftRemote,
   pendingEditsForPlayer,
   serializeInventoryEdit,
+  userCanAccessBridge,
+  userHasBridgePermission,
 } from "@mutualzz/minecraft";
 import type { GatewayPayload } from "@mutualzz/types";
 import { gatewayInventorySubscribePayload } from "@mutualzz/validators";
@@ -29,13 +30,17 @@ const canViewInventory = async (
   });
   if (!bridge) return false;
 
-  const role = await bridgeRoleForUser(
+  if (
+    await userHasBridgePermission(userId, bridge, "ManageMinecraftInventories")
+  )
+    return true;
+
+  const canAccess = await userCanAccessBridge(
     userId,
     bridge,
     await isBridgeMember(bridge.id, BigInt(userId)),
   );
-  if (role === "admin") return true;
-  if (!role) return false;
+  if (!canAccess) return false;
 
   const link = await db.query.minecraftLinksTable.findFirst({
     where: eq(minecraftLinksTable.userId, BigInt(userId)),

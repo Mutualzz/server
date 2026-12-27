@@ -9,6 +9,7 @@ import { emitEvent, fireAndForget, Snowflake } from "@mutualzz/util";
 import { remoteVoid } from "@mutualzz/util/Services.ts";
 import { and, eq, isNull } from "drizzle-orm";
 import { subscribeBridge } from "./BridgeBus";
+import { isBridgeOnline } from "./SessionRegistry";
 import type {
   MinecraftAdvancementDetails,
   MinecraftPrisonDetails,
@@ -161,6 +162,7 @@ class LocalBridgePeer {
     this.emitToRecipients(bridgeId, "BridgeServersUpdate", {
       bridgeId,
       spaceId,
+      hubConnected: isBridgeOnline(bridgeId),
       ...changed,
     });
   }

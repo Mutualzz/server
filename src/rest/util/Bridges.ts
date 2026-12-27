@@ -8,8 +8,11 @@ import {
 import {
   isBridgeMember,
   userCanManageBridge,
+  userHasBridgePermission,
+  userOutranksPlayer,
   type BridgeRole,
 } from "@mutualzz/minecraft";
+import type { MinecraftPermission } from "@mutualzz/bitfield";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { bridgeIdParams, bridgeSpaceParams } from "@mutualzz/validators";
 import { parseOrBadRequest } from "./Validation";
@@ -71,14 +74,33 @@ export const requireSpaceBridge = async (rawSpaceId: string) => {
   return bridge;
 };
 
-export const requireBridgeAdmin = async (
+export const requireBridgePermission = async (
   req: Request,
   bridge: typeof bridgesTable.$inferSelect,
+  ...needed: MinecraftPermission[]
 ) => {
-  if (!(await userCanManageBridge(req.user.id, bridge))) {
+  if (!(await userHasBridgePermission(req.user.id, bridge, ...needed))) {
+    throw new HttpException(HttpStatusCode.Forbidden, "Missing permissions");
+  }
+};
+
+export const requireBridgeAdmin = (
+  req: Request,
+  bridge: typeof bridgesTable.$inferSelect,
+) => requireBridgePermission(req, bridge, "ManageMinecraftBridge");
+
+export const requireOutranksPlayer = async (
+  req: Request,
+  bridge: typeof bridgesTable.$inferSelect,
+  minecraftUuid: string,
+  permission: MinecraftPermission,
+) => {
+  if (
+    !(await userOutranksPlayer(req.user.id, bridge, minecraftUuid, permission))
+  ) {
     throw new HttpException(
       HttpStatusCode.Forbidden,
-      "Missing Manage Space permission",
+      "Role hierarchy prevents this action",
     );
   }
 };

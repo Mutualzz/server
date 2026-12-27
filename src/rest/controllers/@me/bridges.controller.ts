@@ -19,7 +19,12 @@ import {
 } from "@mutualzz/minecraft";
 import { DiscordRemote } from "@mutualzz/bot/bridge/DiscordRemote";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
-import { requireNotRestricted, Snowflake } from "@mutualzz/util";
+import {
+  emitEvent,
+  fireAndForget,
+  requireNotRestricted,
+  Snowflake,
+} from "@mutualzz/util";
 import {
   bridgeAckBody,
   bridgeChatBody,
@@ -154,6 +159,14 @@ export default class MeBridgesController {
             updatedAt: new Date(),
           },
         });
+
+      fireAndForget(() =>
+        emitEvent({
+          event: "BridgeAck",
+          user_id: user.id,
+          data: { bridgeId: bridge.id.toString(), lastAckedId },
+        }),
+      );
 
       res.json({
         bridgeId: bridge.id.toString(),

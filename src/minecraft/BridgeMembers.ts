@@ -6,32 +6,18 @@ import {
   spaceBansTable,
   spaceMembersTable,
 } from "@mutualzz/database";
-import {
-  emitEvent,
-  fireAndForget,
-  requireSpacePermissions,
-} from "@mutualzz/util";
+import { emitEvent, fireAndForget } from "@mutualzz/util";
 import { and, eq } from "drizzle-orm";
 import { AppBridgePeer } from "./AppBridgePeer";
 import { isBannedFromBridge } from "./Bans";
+import { userHasBridgePermission } from "./BridgePermissions";
 
 export type BridgeRole = "admin" | "member";
 
-export const userCanManageBridge = async (
+export const userCanManageBridge = (
   userId: string | bigint,
   bridge: { spaceId: bigint },
-) => {
-  try {
-    await requireSpacePermissions({
-      spaceId: bridge.spaceId.toString(),
-      userId: typeof userId === "bigint" ? userId.toString() : userId,
-      needed: ["ManageSpace"],
-    });
-    return true;
-  } catch {
-    return false;
-  }
-};
+) => userHasBridgePermission(userId, bridge, "ManageMinecraftBridge");
 
 export const userIsSpaceMember = async (
   userId: string | bigint,

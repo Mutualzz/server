@@ -13,9 +13,12 @@ import {
   buildPluginConfig,
   generateBridgeToken,
   MinecraftRemote,
+  userCanManageBridge,
 } from "@mutualzz/minecraft";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import { getSpace, requireSpacePermissions, Snowflake } from "@mutualzz/util";
+import { auditReason, recordSpaceAudit } from "@mutualzz/util/spaceAuditLog";
+import type { SpaceAuditLogAction } from "@mutualzz/types";
 import {
   bridgeCreateBody,
   bridgeMembersListQuery,
@@ -27,6 +30,7 @@ import type { NextFunction, Request, Response } from "express";
 import {
   requireBridgeAdmin,
   requireBridgeFromParams,
+  requireBridgePermission,
   requireSpaceBridge,
   serializeBridge,
 } from "@mutualzz/rest/util/Bridges.ts";
@@ -34,12 +38,38 @@ import { BridgesDetailHandler } from "@mutualzz/rest/util/BridgeDetail.ts";
 import BridgeBindingsController from "@mutualzz/rest/controllers/spaces/bridgeBindings.controller.ts";
 import BridgeManageController from "@mutualzz/rest/controllers/spaces/bridgeManage.controller.ts";
 
+const auditBridgeChange = async (
+  req: Request,
+  res: Response,
+  action: SpaceAuditLogAction,
+  change: string | null,
+  run: () => Promise<unknown>,
+) => {
+  await run();
+  if (res.statusCode >= 400) return;
+  recordSpaceAudit({
+    spaceId: String(req.params.spaceId),
+    actorId: req.user.id,
+    action,
+    metadata: change ? { change } : {},
+    reason: auditReason(req),
+  });
+};
+
 export default class SpaceBridgeController {
   static async get(req: Request, res: Response, next: NextFunction) {
     try {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
-      await requireBridgeAdmin(req, bridge);
-      return BridgesDetailHandler.get(req, res, next, bridge, "admin");
+      await requireBridgePermission(
+        req,
+        bridge,
+        "ManageMinecraftBridge",
+        "BanMinecraftPlayers",
+      );
+      const role = (await userCanManageBridge(req.user.id, bridge))
+        ? "admin"
+        : "member";
+      return BridgesDetailHandler.get(req, res, next, bridge, role);
     } catch (error) {
       next(error);
     }
@@ -103,6 +133,15 @@ export default class SpaceBridgeController {
         name: "default",
       });
 
+      recordSpaceAudit({
+        spaceId,
+        actorId: user.id,
+        action: "bridge.create",
+        targetId: bridge.id,
+        metadata: { name, serverId: serverId || null },
+        reason: auditReason(req),
+      });
+
       res.status(HttpStatusCode.Created).json({
         ...serializeBridge(bridge, { role: "admin" as const }),
         token: token.plaintext,
@@ -124,7 +163,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeManageController.update(req, res, next);
+      return auditBridgeChange(req, res, "bridge.update", "settings", () =>
+        BridgeManageController.update(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
@@ -135,7 +176,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeManageController.updateServer(req, res, next);
+      return auditBridgeChange(req, res, "bridge.update", "server", () =>
+        BridgeManageController.updateServer(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
@@ -146,7 +189,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeManageController.rotateToken(req, res, next);
+      return auditBridgeChange(req, res, "bridge.token_rotate", null, () =>
+        BridgeManageController.rotateToken(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
@@ -157,7 +202,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeBindingsController.bindDiscord(req, res, next);
+      return auditBridgeChange(req, res, "bridge.update", "discord_bind", () =>
+        BridgeBindingsController.bindDiscord(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
@@ -168,7 +215,13 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeBindingsController.unbindDiscord(req, res, next);
+      return auditBridgeChange(
+        req,
+        res,
+        "bridge.update",
+        "discord_unbind",
+        () => BridgeBindingsController.unbindDiscord(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
@@ -179,7 +232,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeBindingsController.bindVoice(req, res, next, bridge);
+      return auditBridgeChange(req, res, "bridge.update", "voice_bind", () =>
+        BridgeBindingsController.bindVoice(req, res, next, bridge),
+      );
     } catch (error) {
       next(error);
     }
@@ -190,7 +245,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeBindingsController.unbindVoice(req, res, next);
+      return auditBridgeChange(req, res, "bridge.update", "voice_unbind", () =>
+        BridgeBindingsController.unbindVoice(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
@@ -204,7 +261,12 @@ export default class SpaceBridgeController {
   ) {
     try {
       const bridge = bridgeOverride ?? (await requireBridgeFromParams(req));
-      await requireBridgeAdmin(req, bridge);
+      await requireBridgePermission(
+        req,
+        bridge,
+        "ManageMinecraftBridge",
+        "BanMinecraftPlayers",
+      );
       const { limit, offset, q } = bridgeMembersListQuery.parse(req.query);
 
       const pattern = q
@@ -293,7 +355,9 @@ export default class SpaceBridgeController {
       const bridge = await requireSpaceBridge(String(req.params.spaceId));
       await requireBridgeAdmin(req, bridge);
       req.params.bridgeId = bridge.id.toString();
-      return BridgeManageController.delete(req, res, next);
+      return auditBridgeChange(req, res, "bridge.delete", null, () =>
+        BridgeManageController.delete(req, res, next),
+      );
     } catch (error) {
       next(error);
     }
