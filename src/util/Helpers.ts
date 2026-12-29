@@ -270,6 +270,9 @@ export const publicUserColumns = {
   restrictionReason: false,
   deletionScheduledAt: false,
   discordId: false,
+  ageVerifiedAt: false,
+  ageVerificationProvider: false,
+  ageVerificationRef: false,
 } as const;
 
 export async function isChannelRecipient(channelId: string, userId: string) {

@@ -5,7 +5,7 @@ import type {
 } from "@mutualzz/types";
 import { db, spaceMembersTable } from "@mutualzz/database";
 import { and, eq, inArray } from "drizzle-orm";
-import { execNormalizedMany } from "@mutualzz/util";
+import { execNormalizedMany, publicUserColumns } from "@mutualzz/util";
 import { PresenceService } from "../presence/Presence.service.ts";
 
 export type HydratedSpaceMember = APISpaceMember & {
@@ -34,14 +34,7 @@ export async function loadSpaceMembers(
           inArray(spaceMembersTable.userId, userIds.map(BigInt)),
         ),
         with: {
-          user: {
-            columns: {
-              hash: false,
-              dateOfBirth: false,
-              previousAvatars: false,
-              email: false,
-            },
-          },
+          user: { columns: publicUserColumns },
           roles: { with: { role: true } },
         },
       }),
