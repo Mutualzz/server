@@ -1,5 +1,6 @@
 import { scanUploads, upload } from "@mutualzz/rest";
 import { nsfwUploadCheck } from "@mutualzz/util/nsfwScan/uploadCheck";
+import SpaceBotsController from "@mutualzz/rest/controllers/spaces/bots.controller.ts";
 import SpaceBridgeController from "@mutualzz/rest/controllers/spaces/bridge.controller.ts";
 import SpaceBridgeInventoriesController from "@mutualzz/rest/controllers/spaces/bridgeInventories.controller.ts";
 import SpaceBridgeModerationController from "@mutualzz/rest/controllers/spaces/bridgeModeration.controller.ts";
@@ -60,6 +61,27 @@ router.delete("/:spaceId", createLimiter(60_000, 10), SpacesController.delete);
 router.get("/", createLimiter(60_000, 60), SpacesController.getAll);
 router.get("/bulk", createLimiter(60_000, 30), SpacesController.getBulk);
 router.get("/:spaceId", createLimiter(60_000, 60), SpacesController.getOne);
+
+router.post(
+  "/:spaceId/bots",
+  createLimiter(60_000, 10),
+  SpaceBotsController.add,
+);
+router.get(
+  "/:spaceId/bots/:applicationId/commands",
+  createLimiter(60_000, 60),
+  SpaceBotsController.getCommands,
+);
+router.put(
+  "/:spaceId/bots/:applicationId/permissions",
+  createLimiter(60_000, 60),
+  SpaceBotsController.updateCommandPermissions,
+);
+router.put(
+  "/:spaceId/bots/:applicationId/commands/:commandId/permissions",
+  createLimiter(60_000, 120),
+  SpaceBotsController.updateCommandPermissions,
+);
 
 router.get(
   "/:spaceId/messages/search",

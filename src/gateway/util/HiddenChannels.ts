@@ -14,6 +14,7 @@ import {
   canSocketReadChannel,
   canSocketViewChannel,
 } from "./ChannelVisibility";
+import { hideContentFromBot } from "./Bots";
 import { readHiddenChannels, saveHiddenChannels } from "./HiddenChannelStore";
 import { Send } from "./Send";
 import { SessionRuntime } from "./SessionRuntime";
@@ -206,7 +207,7 @@ const sendDispatch = (
   Send(socket, {
     op: "Dispatch",
     t: type,
-    d: data,
+    d: hideContentFromBot(socket, data),
     s: SessionRuntime.nextSequence(socket.sessionId, socket),
   });
 

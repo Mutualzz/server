@@ -40,6 +40,11 @@ const reply = (socket: WebSocket, nonce: string, result: ChunkResult) =>
     d: { nonce, ...result },
   });
 
+const membersFor = (socket: WebSocket, members: HydratedSpaceMember[]) =>
+  socket.bot
+    ? members.map((member) => ({ ...member, presence: undefined }))
+    : members;
+
 function nameMatchRank(query: string) {
   const exactPattern = escapeLikePattern(query);
   const prefixPattern = `${exactPattern}%`;
@@ -173,7 +178,7 @@ export async function onRequestSpaceMembers(
     return reply(this, nonce, {
       ok: true,
       spaceId: null,
-      members,
+      members: membersFor(this, members),
       notFound: [],
     });
   }
@@ -205,7 +210,7 @@ export async function onRequestSpaceMembers(
   return reply(this, nonce, {
     ok: true,
     spaceId,
-    members: [...members.values()],
+    members: membersFor(this, [...members.values()]),
     notFound,
   });
 }

@@ -224,9 +224,9 @@ export const nsfwUploadCheck =
             ? await apngToWebp(Buffer.from(rawBuffer))
             : rawBuffer,
           contentType: animatedPng ? "image/webp" : file.mimetype,
-          uploaderId: user.id,
+          uploaderId: (req.botOwner ?? user).id,
           targetType,
-          targetId: snowflakeParam(req, targetIdParam),
+          targetId: snowflakeParam(req, targetIdParam) ?? user.id,
           spaceId: snowflakeParam(req, "spaceId"),
           channelId: snowflakeParam(req, "channelId"),
         });

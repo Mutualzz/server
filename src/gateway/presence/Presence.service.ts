@@ -228,6 +228,11 @@ export class PresenceService {
 
     this.store.touch(ws.userId);
 
+    if (ws.bot) {
+      await this.broadcast(ws.userId, presence);
+      return;
+    }
+
     await Send(ws, {
       op: "Dispatch",
       t: "PresenceUpdate",
@@ -862,11 +867,11 @@ export class PresenceService {
     const staysOffline = isOffline && lastPublicOffline.get(userId) === true;
     lastPublicOffline.set(userId, isOffline);
 
-    const seenBy = staysOffline
-      ? []
-      : PresenceBucket.socketsSeeingUser(userId);
+    const seenBy = staysOffline ? [] : PresenceBucket.socketsSeeingUser(userId);
     const own = PresenceBucket.socketsByUserId(userId);
-    const targets = new Set([...seenBy, ...own]);
+    const targets = new Set(
+      [...seenBy, ...own].filter((socket) => !socket.bot),
+    );
     const publicPresence = toPublicPresence(presence) ?? presence;
     const wasOffline = opts?.wasOffline ?? offlineLike(opts?.previous ?? null);
     const offlineFlipped = wasOffline !== offlineLike(presence);

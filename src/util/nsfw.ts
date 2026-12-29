@@ -1,4 +1,4 @@
-import { channelFlags, spaceFlags } from "@mutualzz/bitfield";
+import { channelFlags, spaceFlags, userFlags } from "@mutualzz/bitfield";
 import { getCache, setCache } from "@mutualzz/cache";
 import { db, userSettingsTable } from "@mutualzz/database";
 import {
@@ -18,6 +18,7 @@ import {
 } from "@mutualzz/types";
 import { eq } from "drizzle-orm";
 
+import { getBotOwnerId } from "./bots.ts";
 import { execNormalized } from "./dbHelpers.ts";
 
 type FlagValue = bigint | string | number | null | undefined;
@@ -60,11 +61,17 @@ const getUserSettings = async (userId: string) => {
 };
 
 export const canSeeNsfw = async (userId: string) => {
-  const settings = await getUserSettings(userId);
-  if (!settings?.nsfwEnabled) return false;
-
   const user = await getUser(userId, true);
-  return user?.ageVerifiedAt != null;
+  if (!user) return false;
+
+  if ((BigInt(user.flags) & userFlags.Bot) !== 0n) {
+    const ownerId = await getBotOwnerId(userId);
+    const owner = ownerId ? await getUser(ownerId, true) : null;
+    return owner?.ageVerifiedAt != null;
+  }
+
+  const settings = await getUserSettings(userId);
+  return settings?.nsfwEnabled === true && user.ageVerifiedAt != null;
 };
 
 export const isNsfwSpace = (space: Pick<APISpace, "nsfw"> | null | undefined) =>

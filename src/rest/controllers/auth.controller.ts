@@ -32,6 +32,7 @@ import {
   revokeAllSessions,
   revokeSession,
 } from "../util";
+import { BitField, userFlags } from "@mutualzz/bitfield";
 
 export default class AuthController {
   static async register(req: Request, res: Response, next: NextFunction) {
@@ -248,12 +249,16 @@ export default class AuthController {
           columns: {
             id: true,
             email: true,
+            flags: true,
           },
           where: or(...whereConditions),
         }),
       );
 
-      if (!user)
+      if (
+        !user ||
+        BitField.fromString(userFlags, user.flags.toString()).has("Bot")
+      )
         throw new HttpException(HttpStatusCode.NotFound, "User does not exist");
 
       const cooldownKey = `passwordResetCooldown:${user.id}`;

@@ -2,7 +2,9 @@ import { usersTable } from "../users/User";
 import type {
   APIAttachment,
   APICodedLink,
+  APIComponentRow,
   APIMessageEmbed,
+  APIMessageInteraction,
   APIMessageMention,
 } from "@mutualzz/types";
 import { relations, sql } from "drizzle-orm";
@@ -78,6 +80,8 @@ export const messagesTable = pgTable(
       .$onUpdate(() => new Date()),
 
     mentions: jsonb().$type<APIMessageMention[]>().notNull().default([]),
+    interaction: jsonb().$type<APIMessageInteraction>(),
+    components: jsonb().$type<APIComponentRow[]>().notNull().default([]),
   },
   (table) => [
     index("message_channel_id_id_idx").on(table.channelId, table.id),

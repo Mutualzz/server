@@ -4,6 +4,7 @@ import ChannelPermissionOverwritesController from "@mutualzz/rest/controllers/ch
 import MessagesController from "@mutualzz/rest/controllers/messages.controller.ts";
 import ReactionsController from "@mutualzz/rest/controllers/reactions.controller.ts";
 import ScheduledMessagesController from "@mutualzz/rest/controllers/scheduledMessages.controller.ts";
+import { MAX_COMMAND_FILES } from "@mutualzz/types";
 import { createLimiter, createRouter } from "@mutualzz/util";
 import { attachmentUpload, scanUploads, upload } from "@mutualzz/rest";
 import uploadQuotaMiddleware from "@mutualzz/rest/middlewares/uploadQuota.middleware";
@@ -11,6 +12,8 @@ import DMsController from "@mutualzz/rest/controllers/channels/dms.controller.ts
 import ThreadsController from "@mutualzz/rest/controllers/channels/threads.controller.ts";
 import ForumsController from "@mutualzz/rest/controllers/channels/forums.controller.ts";
 import SoundboardController from "@mutualzz/rest/controllers/soundboard.controller.ts";
+import ApplicationCommandsController from "@mutualzz/rest/controllers/applicationCommands.controller";
+import InteractionsController from "@mutualzz/rest/controllers/interactions.controller";
 
 const router = createRouter();
 
@@ -64,6 +67,24 @@ router.delete(
 );
 router.patch("/bulk", createLimiter(60_000, 10), ChannelsController.updateBulk);
 router.get("/:channelId", createLimiter(60_000, 60), ChannelsController.getOne);
+router.get(
+  "/:channelId/commands",
+  createLimiter(60_000, 60),
+  ApplicationCommandsController.listForChannel,
+);
+router.post(
+  "/:channelId/interactions",
+  createLimiter(10_000, 10),
+  uploadQuotaMiddleware,
+  attachmentUpload.array("attachments", MAX_COMMAND_FILES),
+  scanUploads,
+  ApplicationCommandsController.run,
+);
+router.post(
+  "/:channelId/interactions/autocomplete",
+  createLimiter(10_000, 50),
+  ApplicationCommandsController.requestChoices,
+);
 router.post(
   "/:channelId/send-soundboard-sound",
   createLimiter(10_000, 5),
@@ -203,6 +224,11 @@ router.delete(
   "/:channelId/messages/:messageId",
   createLimiter(60_000, 20),
   MessagesController.delete,
+);
+router.post(
+  "/:channelId/messages/:messageId/interactions",
+  createLimiter(10_000, 20),
+  InteractionsController.interactWithComponent,
 );
 
 // Message reactions

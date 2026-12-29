@@ -29,4 +29,7 @@ export * from "./SupportMessage";
 export * from "./SupportRelations";
 export * from "./Changelog";
 export * from "./Application";
+export * from "./ApplicationCommand";
+export * from "./ApplicationCommandPermission";
+export * from "./ApplicationBot";
 export * from "./StorageDeletion";

@@ -5,6 +5,7 @@ import {
   execNormalizedMany,
   filterByBlockedAuthors,
   getBlockedUserIds,
+  isSnowflakeIdentifier,
   publicUserColumns,
   resolveUserIdentifier,
 } from "@mutualzz/util";
@@ -41,18 +42,23 @@ async function resolvePosts(viewerId: string, postIds: string[]) {
     .map((post) => ({ id: post.id, author: post.author }));
 }
 
-async function resolveUser(viewerId: string, username: string) {
+async function resolveUser(viewerId: string, identifier: string) {
   try {
-    const user = await resolveUserIdentifier(username);
-    if (!user) return null;
+    const user = await resolveUserIdentifier(identifier);
+    if (!user)
+      return isSnowflakeIdentifier(identifier)
+        ? { deletedId: identifier }
+        : null;
 
     if (String(viewerId) !== String(user.id))
       await assertUserVisible(viewerId, user.id);
     await assertCanViewUserProfile(viewerId, user.id);
 
     return {
-      ...user,
-      viewerCanDm: await canViewerDmTarget(viewerId, user.id),
+      user: {
+        ...user,
+        viewerCanDm: await canViewerDmTarget(viewerId, user.id),
+      },
     };
   } catch {
     return null;
@@ -65,7 +71,7 @@ export default class LinksController {
       const { user } = req;
       const { postIds, usernames } = validateLinksResolveBody.parse(req.body);
 
-      const [posts, users] = await Promise.all([
+      const [posts, resolvedUsers] = await Promise.all([
         resolvePosts(user.id, postIds),
         Promise.all(
           usernames.map((username) => resolveUser(user.id, username)),
@@ -74,7 +80,10 @@ export default class LinksController {
 
       res.status(HttpStatusCode.Success).json({
         posts,
-        users: users.filter((resolvedUser) => resolvedUser !== null),
+        users: resolvedUsers.flatMap((resolved) => resolved?.user ?? []),
+        deletedUserIds: resolvedUsers.flatMap(
+          (resolved) => resolved?.deletedId ?? [],
+        ),
       });
     } catch (err) {
       next(err);

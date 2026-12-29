@@ -4,6 +4,8 @@ declare global {
   namespace Express {
     interface Request {
       user: APIPrivateUser;
+      botOwner?: APIPrivateUser;
+      botFlags?: bigint;
     }
   }
 }

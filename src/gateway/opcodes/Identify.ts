@@ -1,17 +1,19 @@
 import {
+  type APIPrivateUser,
+  type APISpace,
   ChannelType,
   GatewayCloseCodes,
   RelationshipType,
+  type GatewayBotReadyPayload,
   type GatewayPayload,
-  type RESTSession,
 } from "@mutualzz/types";
 import {
   base64UrlDecode,
   getBlockedUserIds,
   getUser,
+  loadSpacesForUser,
   prepareReadyData,
   RabbitMQ,
-  redis,
 } from "@mutualzz/util";
 import { gatewayIdentifyPayload } from "@mutualzz/validators";
 import { randomUUID } from "crypto";
@@ -20,6 +22,7 @@ import { logger } from "../Logger";
 import { saveSession } from "../util";
 import { isAccountBlocked } from "../util/AccountStatus";
 import { filterSpaceChannels } from "../util/HiddenChannels";
+import { getGatewayLogin } from "../util/Login";
 import { clearSessionBuffer } from "../util/SessionEventBuffer";
 import { SessionRuntime } from "../util/SessionRuntime";
 import { setHeartbeat } from "../util/Heartbeat";
@@ -35,6 +38,36 @@ const MAX_CONCURRENT_LOGINS = 4;
 
 const limitLogins = createConcurrencyLimit(MAX_CONCURRENT_LOGINS);
 
+const filterSpaces = (socket: WebSocket, spaces: APISpace[]) =>
+  spaces.map((space) =>
+    filterSpaceChannels(
+      socket,
+      space,
+      (space.members?.[0]?.roles ?? []).map((role) => String(role.roleId)),
+    ),
+  );
+
+const sendBotReady = async (socket: WebSocket, user: APIPrivateUser) => {
+  const spaces = await limitLogins(() => loadSpacesForUser(user.id));
+  const ready: GatewayBotReadyPayload = {
+    sessionId: socket.sessionId,
+    user,
+    applicationId: user.id,
+    spaces: filterSpaces(socket, spaces),
+  };
+
+  await Send(socket, {
+    op: "Dispatch",
+    t: "Ready",
+    s: SessionRuntime.nextSequence(socket.sessionId, socket),
+    d: ready,
+  });
+
+  logger.info(`Bot authenticated: ${socket.sessionId} (bot: ${user.id})`);
+
+  await setupListener.call(socket);
+};
+
 export async function onIdentify(this: WebSocket, data: GatewayPayload) {
   if (this.userId) return;
 
@@ -45,10 +78,10 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
 
   const identify = gatewayIdentifyPayload.safeParse(data.d);
 
-  const rawSession = identify.success
-    ? await redis.get(`rest:sessions:${identify.data.token}`)
+  const login = identify.success
+    ? await getGatewayLogin(identify.data.token)
     : null;
-  if (!rawSession) {
+  if (!login) {
     const tokenUserId = identify.success
       ? base64UrlDecode(identify.data.token.split(".")[0] ?? "")
       : "unparseable";
@@ -63,11 +96,9 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
     return this.close(GatewayCloseCodes.AuthenticationFailed, "Invalid token");
   }
 
-  const session: RESTSession = JSON.parse(rawSession);
-
   this.sessionId = randomUUID();
 
-  const user = await getUser(session.userId, true);
+  const user = await getUser(login.userId, true);
   if (!user || isAccountBlocked(user)) {
     logger.error(`User not found for session ${this.sessionId}`);
     await Send(this, {
@@ -78,7 +109,8 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
   }
 
   this.userId = user.id.toString();
-  this.restSessionId = session.sessionId;
+  this.restSessionId = login.restSessionId;
+  this.bot = login.bot;
   this.sequence = 0;
   this.presences = this.presences ?? new Map();
   this.presenceSubs = new Set();
@@ -103,6 +135,8 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
     return;
   }
   void touchLastSeen(this.userId);
+
+  if (this.bot) return sendBotReady(this, user);
 
   const [readyData, blockedIds] = await Promise.all([
     limitLogins(() => prepareReadyData(user)),
@@ -133,13 +167,7 @@ export async function onIdentify(this: WebSocket, data: GatewayPayload) {
     this.presenceSubs.add(otherId);
   }
 
-  const spaces = readyData.spaces.map((space) =>
-    filterSpaceChannels(
-      this,
-      space,
-      (space.members?.[0]?.roles ?? []).map((role) => String(role.roleId)),
-    ),
-  );
+  const spaces = filterSpaces(this, readyData.spaces);
 
   await Send(this, {
     op: "Dispatch",

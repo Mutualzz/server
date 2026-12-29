@@ -91,6 +91,7 @@ interface TestServerOptions {
   uploadLimitBytes?: number;
   monitorApiUrl?: string;
   pushUrl?: string;
+  storageUrl?: string;
 }
 
 export const startTestServer = async ({
@@ -101,6 +102,7 @@ export const startTestServer = async ({
   uploadLimitBytes,
   monitorApiUrl,
   pushUrl,
+  storageUrl = "http://127.0.0.1:1",
 }: TestServerOptions = {}) => {
   const startsRealtime = realtime || voice || extraGateways > 0;
   const containers: string[] = [];
@@ -177,7 +179,7 @@ export const startTestServer = async ({
         MONITOR_ADMIN_TOKEN: MONITOR_ADMIN_TOKEN,
       }),
       ...(pushUrl !== undefined && { EXPO_BASE_URL: pushUrl }),
-      AWS_ENDPOINT: "http://127.0.0.1:1",
+      AWS_ENDPOINT: storageUrl,
       AWS_BUCKET: "test",
       AWS_ACCESS_KEY: "test",
       AWS_ACCESS_SECRET: "test",

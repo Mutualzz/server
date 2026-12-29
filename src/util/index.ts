@@ -47,3 +47,4 @@ export * from "./changelogs";
 export * from "./typing";
 export * from "./typingEmojis";
 export * from "./typingEmojiCleanup";
+export * from "./bots";

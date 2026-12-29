@@ -82,6 +82,7 @@ import {
 import { z } from "zod";
 import {
   assertHierarchyCanAffectRole,
+  assertNotBotRole,
   getActorTopRolePosition,
 } from "@mutualzz/rest/util";
 import { canSeeNsfw, isNsfwSpace } from "@mutualzz/util/nsfw";
@@ -90,6 +91,8 @@ import {
   diffAuditChanges,
   recordSpaceAudit,
 } from "@mutualzz/util/spaceAuditLog";
+import { removeBotRole } from "@mutualzz/util/botInstall";
+import { announceCommandsUpdate } from "@mutualzz/util/commandUpdates";
 import { postMemberJoinMessage } from "@mutualzz/util/systemChannel";
 import { applyMemberTimeout } from "@mutualzz/util/memberTimeout";
 import {
@@ -617,6 +620,8 @@ export default class MembersController {
           "You are not a member of this space",
         );
 
+      const wasBot = await removeBotRole(space.id, member.userId);
+
       await db
         .delete(spaceMembersTable)
         .where(
@@ -634,6 +639,7 @@ export default class MembersController {
         success: true,
       });
 
+      if (wasBot) announceCommandsUpdate(member.userId, [space.id]);
       fireAndForgetAll([
         {
           label: "voice:kickMemberFromVoice",
@@ -740,6 +746,8 @@ export default class MembersController {
 
       if (!role)
         throw new HttpException(HttpStatusCode.NotFound, "Role not found");
+
+      assertNotBotRole(role);
 
       if (!actorIsOwner && !actorIsAdmin) {
         const [actorRoles, targetRoles] = await Promise.all([
@@ -862,6 +870,8 @@ export default class MembersController {
 
       if (!role)
         throw new HttpException(HttpStatusCode.NotFound, "Role not found");
+
+      assertNotBotRole(role);
 
       if (role.id === BigInt(space.id))
         throw new HttpException(
@@ -1024,6 +1034,8 @@ export default class MembersController {
       });
       if (!role)
         throw new HttpException(HttpStatusCode.NotFound, "Role not found");
+
+      assertNotBotRole(role);
 
       if (!actorIsOwner && !actorIsAdmin) {
         const [actorRoles, targetRoles] = await Promise.all([
@@ -1227,6 +1239,8 @@ export default class MembersController {
           );
       }
 
+      const wasBot = await removeBotRole(space.id, member.userId);
+
       await db
         .delete(spaceMembersTable)
         .where(
@@ -1254,6 +1268,7 @@ export default class MembersController {
         userId: member.userId,
       });
 
+      if (wasBot) announceCommandsUpdate(member.userId, [space.id]);
       fireAndForgetAll([
         {
           label: "voice:kickMemberFromVoice",
@@ -1453,6 +1468,8 @@ export default class MembersController {
 
       let deletedMessages: Pick<APIMessage, "id" | "channelId">[] = [];
 
+      const wasBot = await removeBotRole(space.id, member.userId);
+
       const ban = await db.transaction(async (tx) => {
         await allowLongStatements(tx);
 
@@ -1546,6 +1563,7 @@ export default class MembersController {
 
       res.status(HttpStatusCode.Success).json(banResult);
 
+      if (wasBot) announceCommandsUpdate(member.userId, [space.id]);
       fireAndForgetAll([
         {
           label: "voice:kickMemberFromVoice",

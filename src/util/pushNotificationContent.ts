@@ -5,6 +5,8 @@ const customEmojiRegex = /<a?:([^:>]+):\d+>/g;
 const mentionUserRegex = /<@!?(\d+)>/g;
 const mentionRoleRegex = /<@&(\d+)>/g;
 const channelLinkRegex = /<#\d+>/g;
+const commandMentionRegex =
+  /<\/([^\s/:<>]{1,32}(?: [^\s/:<>]{1,32}){0,2}):\d+>/g;
 const timestampRegex = /<t:(-?\d{1,13})(?::([tTdDfFR]))?>/g;
 const unicodeEmojiBetweenColonsRegex =
   // eslint-disable-next-line no-misleading-character-class
@@ -41,6 +43,9 @@ function stripFormattingMarkers(text: string): string {
         .replace(mentionUserRegex, "@user")
         .replace(mentionRoleRegex, "@role")
         .replace(channelLinkRegex, "#channel")
+        .replace(commandMentionRegex, (_match, name: string) =>
+          protect(`/${name}`),
+        )
         .replace(
           timestampRegex,
           (raw: string, rawSeconds: string, style?: string) =>

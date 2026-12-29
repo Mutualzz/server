@@ -48,6 +48,7 @@ import {
   toProfileMusicFromItunesTrack,
   assertUserVisible,
   resolveTypingEmojis,
+  isBotAccount,
 } from "@mutualzz/util";
 import {
   isProfileConfigured,
@@ -367,6 +368,12 @@ export default class ProfileController {
     try {
       const { user } = req;
       const body = validateProfileUpdate.parse(req.body);
+
+      if (body.blocks.length && isBotAccount(user))
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "Bots can't have profile blocks",
+        );
 
       const existing = await execNormalized<
         typeof userProfilesTable.$inferSelect | null

@@ -65,6 +65,7 @@ function copyAppState(from: WebSocket, to: WebSocket) {
   to.spaceChannels = from.spaceChannels;
   to.hiddenChannels = from.hiddenChannels;
   to.memberListWindows = from.memberListWindows ?? new Map();
+  to.bot = from.bot;
   to.sequence = from.sequence;
 }
 

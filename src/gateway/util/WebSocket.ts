@@ -12,6 +12,10 @@ export interface MemberListWindow {
   parentSignature: string | null;
 }
 
+export interface BotSession {
+  flags: bigint;
+}
+
 export interface WebSocket extends WS {
   version: number;
   userId?: string;
@@ -41,4 +45,5 @@ export interface WebSocket extends WS {
   spaceChannels?: Map<string, Set<string>>;
   hiddenChannels?: Map<string, Set<string>>;
   restSessionId?: string;
+  bot?: BotSession;
 }

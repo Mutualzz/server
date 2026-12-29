@@ -27,6 +27,7 @@ import {
 } from "@mutualzz/rest/util";
 import {
   buildAppealUrl,
+  closeOwnedBotSessions,
   emitEvent,
   emitUserUpdate,
   execNormalizedMany,
@@ -711,6 +712,8 @@ export default class StaffController {
         deleteCache("authUser", target.id),
         deleteCache("user", target.id),
       ]);
+
+      await closeOwnedBotSessions(target.id);
 
       fireAndForget(
         () =>

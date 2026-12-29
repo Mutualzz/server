@@ -60,7 +60,9 @@ export function Send(socket: WebSocket, data: GatewayPayload) {
             return resolve(null);
         }
 
-        if (!live.codec || !live.compressor || live.compress === "none") {
+        const sendsPlainJson =
+            live.compress === "none" && live.codec?.name !== "etf";
+        if (!live.codec || !live.compressor || sendsPlainJson) {
             live.send(encodeJson(payload), (err) => (err ? reject(err) : resolve(null)));
             return;
         }

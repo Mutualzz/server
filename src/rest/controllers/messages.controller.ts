@@ -18,7 +18,6 @@ import {
   NotificationLevel,
 } from "@mutualzz/types";
 import {
-  buildEmbeds,
   emitEvent,
   execNormalized,
   execNormalizedMany,
@@ -30,16 +29,13 @@ import {
   getMember,
   getMemberRoles,
   getSpaceHydrated,
-  getUser,
   hasBlockedAuthor,
   hideBlockedReplies,
   isChannelRecipient,
   publicUserColumns,
   requireChannelPermissions,
-  resolveExpressions,
   attachReactionsToMessages,
   hydrateMessagesForResponse,
-  sanitizeContent,
   setChannelLastMessageId,
   Snowflake,
   serializeReadState,
@@ -80,14 +76,9 @@ import {
 } from "../../util/messageSearch";
 import { readStatesTable } from "@mutualzz/database/schemas/ReadState";
 import { z } from "zod";
-import {
-  canSeeNsfw,
-  isNsfwChannel,
-  isNsfwChannelId,
-} from "@mutualzz/util/nsfw";
-import { screenEmbeds } from "@mutualzz/util/nsfwScan/linkPreviewCheck";
-import { enforceAutoMod } from "@mutualzz/util/automod/enforce.ts";
+import { canSeeNsfw, isNsfwChannel } from "@mutualzz/util/nsfw";
 import { recordSpaceVisit } from "@mutualzz/util/spaceInsights";
+import { editMessage } from "@mutualzz/util/messages/editMessage";
 
 const SPACE_SEARCH_LIMIT = 50;
 const messageSearchQuerySchema = z.string().trim().min(1).max(200);
@@ -146,209 +137,19 @@ export default class MessagesController {
 
   static async update(req: Request, res: Response, next: NextFunction) {
     try {
-      const { user } = req;
-
       const { channelId, messageId } = validateMessageParamsModify.parse(
         req.params,
       );
+      const changes = validateMessageBodyPatch.parse(req.body);
 
-      const channel = await getChannel(channelId);
-      if (!channel)
-        throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
-
-      if (channel.spaceId)
-        await requireChannelPermissions({
-          channelId: channel.id,
-          userId: user.id,
-          needed: ["ViewChannel"],
-        });
-
-      let message = await getCache("message", messageId);
-      if (!message || String(message.channelId) !== String(channel.id))
-        message = await execNormalized<APIMessage>(
-          db.query.messagesTable.findFirst({
-            with: {
-              author: { columns: publicUserColumns },
-              channel: true,
-            },
-            where: and(
-              eq(messagesTable.id, BigInt(messageId)),
-              eq(messagesTable.channelId, BigInt(channel.id)),
-            ),
-          }),
-        );
-
-      if (!message)
-        throw new HttpException(HttpStatusCode.NotFound, "Message not found");
-
-      if (BigInt(message.authorId) !== BigInt(user.id))
-        throw new HttpException(
-          HttpStatusCode.Forbidden,
-          "You can only edit your own messages",
-        );
-
-      const messageType = Number(message.type ?? MessageType.Default);
-      if (
-        messageType !== MessageType.Default &&
-        messageType !== MessageType.Reply
-      )
-        throw new HttpException(
-          HttpStatusCode.BadRequest,
-          "This message can't be edited",
-        );
-
-      const { content } = validateMessageBodyPatch.parse(req.body);
-
-      if (channel.spaceId && content && content !== message.content)
-        await enforceAutoMod({
-          spaceId: channel.spaceId,
-          author: user,
-          source: "message",
-          content,
-          channelId: channel.id,
-          parentChannelId: channel.parentId ?? null,
-        });
-
-      const previousContent = message.content ?? "";
-      const preservedEmbeds = (message.embeds ?? []).filter(
-        (embed) =>
-          embed.type === "post" ||
-          (embed.type === "gifv" &&
-            !!embed.url?.includes("/attachments/") &&
-            !previousContent.includes(embed.url)),
+      res.status(HttpStatusCode.Success).json(
+        await editMessage({
+          author: req.user,
+          channelId,
+          messageId,
+          ...changes,
+        }),
       );
-      const hasOtherContent =
-        preservedEmbeds.length > 0 ||
-        (message.attachments?.length ?? 0) > 0 ||
-        (message.expressionIds?.length ?? 0) > 0 ||
-        (message.codedLinks?.length ?? 0) > 0;
-
-      if (!content && !hasOtherContent) {
-        await db
-          .delete(messagesTable)
-          .where(eq(messagesTable.id, BigInt(message.id)));
-
-        res.status(HttpStatusCode.Success).json({
-          ...message,
-          content: "",
-          embeds: [],
-        });
-
-        fireAndForgetAll([
-          {
-            label: "event:MessageDelete",
-            run: () =>
-              emitEvent({
-                event: "MessageDelete",
-                channel_id: channel.id,
-                data: message,
-              }),
-          },
-          {
-            label: "cache:delete:message",
-            run: () => deleteCache("message", messageId),
-          },
-          {
-            label: "cache:invalidate:messages",
-            run: () => invalidateCache("messages", channel.id),
-          },
-        ]);
-
-        return;
-      }
-
-      let canUseExternalEmojis = false;
-      let canEmbed = false;
-
-      if (channel.spaceId) {
-        try {
-          const { permissions } = await requireChannelPermissions({
-            channelId: channel.id,
-            userId: user.id,
-            needed: ["UseExternalEmojis", "EmbedLinks"],
-            mode: "Any",
-          });
-          canUseExternalEmojis = permissions.has("UseExternalEmojis");
-          canEmbed = permissions.has("EmbedLinks");
-        } catch {
-          canUseExternalEmojis = false;
-          canEmbed = false;
-        }
-      }
-
-      const effectiveCanEmbed = !channel.spaceId || canEmbed;
-
-      const sanitizedContent = content
-        ? await sanitizeContent(content, channel, user.id, canUseExternalEmojis)
-        : content;
-
-      const result = await execNormalized<APIMessage>(
-        db
-          .update(messagesTable)
-          .set({
-            content: sanitizedContent || null,
-            embeds: [
-              ...(effectiveCanEmbed
-                ? await screenEmbeds(
-                    await buildEmbeds(sanitizedContent || ""),
-                    await isNsfwChannelId(channel.id),
-                  )
-                : []),
-              ...preservedEmbeds,
-            ],
-            edited: true,
-          })
-          .where(eq(messagesTable.id, BigInt(message.id)))
-          .returning()
-          .then((r) => r[0]),
-      );
-
-      if (!result)
-        throw new HttpException(
-          HttpStatusCode.InternalServerError,
-          "Failed to update message",
-        );
-
-      const [newMessage] = await hydrateMessagesForResponse(
-        [
-          {
-            ...result,
-            channel,
-            author: await getUser(message.authorId),
-            expressions: await resolveExpressions(
-              result.content ?? "",
-              result.expressionIds,
-            ),
-            expressionIds: (result.expressionIds ?? []).map((id) =>
-              id.toString(),
-            ),
-          },
-        ],
-        user.id,
-        false,
-      );
-
-      res.status(HttpStatusCode.Success).json(newMessage);
-
-      fireAndForgetAll([
-        {
-          label: "event:MessageUpdate",
-          run: () =>
-            emitEvent({
-              event: "MessageUpdate",
-              channel_id: channel.id,
-              data: newMessage,
-            }),
-        },
-        {
-          label: "cache:set:message",
-          run: () => setCache("message", messageId, newMessage),
-        },
-        {
-          label: "cache:invalidate:messages",
-          run: () => invalidateCache("messages", channel.id),
-        },
-      ]);
     } catch (err) {
       next(err);
     }
@@ -502,7 +303,7 @@ export default class MessagesController {
         throw new HttpException(HttpStatusCode.NotFound, "Message not found");
 
       const isAuthor =
-        BigInt(message.authorId) === BigInt(user.id) &&
+        message.authorId === String(user.id) &&
         Number(message.type) !== MessageType.MemberJoin &&
         Number(message.type) !== MessageType.AutoModAlert;
       const canModerate =

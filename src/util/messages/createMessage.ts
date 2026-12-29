@@ -21,8 +21,10 @@ import {
 } from "@mutualzz/database";
 import {
   type APIAttachment,
+  type APIComponentRow,
   type APIMessage,
   type APIMessageEmbed,
+  type APIMessageInteraction,
   type APIPost,
   type APIPrivateUser,
   ChannelType,
@@ -56,6 +58,7 @@ import {
   Snowflake,
   validateMessageStickers,
   resolveChannelNotificationsForUsers,
+  requireBotForComponents,
 } from "@mutualzz/util";
 import {
   maskMarkdownEscapesAndCode,
@@ -90,6 +93,8 @@ import {
 } from "./slowmode.ts";
 import { enforceAutoMod } from "../automod/enforce.ts";
 import { completeChatGuideTodos } from "../spaceGuide.ts";
+import { resolveComponentEmojis } from "./componentEmojis.ts";
+import { withComponentText } from "./componentText.ts";
 
 type MessageBody = z.infer<typeof validateMessageBodyPut>;
 
@@ -113,6 +118,8 @@ export interface CreateMessageInput extends Pick<
   messageId?: string;
   forumPostStarter?: boolean;
   skipAutoMod?: boolean;
+  interaction?: APIMessageInteraction;
+  components?: APIComponentRow[];
 }
 
 const MAX_POSTGRES_BIGINT = 9223372036854775807n;
@@ -122,6 +129,7 @@ export async function createMessage(input: CreateMessageInput) {
   const { channelId } = input;
 
   requireNotRestricted(user);
+  requireBotForComponents(user, input.components);
 
   const channel = await getChannel(channelId);
 
@@ -263,11 +271,18 @@ export async function createMessage(input: CreateMessageInput) {
       spaceId: channel.spaceId,
       author: user,
       source: "message",
-      content,
+      content: withComponentText(content, input.components ?? []),
       channelId: channel.id,
       parentChannelId: channel.parentId ?? null,
       notifyInChannel: true,
     });
+
+  const components =
+    input.components &&
+    (await resolveComponentEmojis(input.components, {
+      channelId: channel.id,
+      userId: user.id,
+    }));
 
   let canUseExternalEmojis = false;
   let canEmbed = false;
@@ -478,6 +493,8 @@ export async function createMessage(input: CreateMessageInput) {
         attachments,
         repliedToId: repliedTo ? BigInt(repliedTo.id) : undefined,
         expressionIds: validatedStickerIds,
+        interaction: input.interaction,
+        components,
         type: repliedTo ? MessageType.Reply : MessageType.Default,
       })
       .returning()

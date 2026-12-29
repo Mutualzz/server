@@ -46,6 +46,8 @@ import { convertJxlUpload, JXL_TYPE } from "@mutualzz/util/jxl/convertUpload";
 import { closeHttpServer } from "@mutualzz/util/closeHttpServer";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import type { NextFunction, Request, Response } from "express";
+import botAccessMiddleware from "./middlewares/botAccess.middleware";
+import messageContentMiddleware from "./middlewares/messageContent.middleware";
 
 declare global {
   interface BigInt {
@@ -62,6 +64,7 @@ const NCMEC_SWEEP_EVERY_MS = 30_000;
 const QUARANTINE_PURGE_EVERY_MS = 24 * 60 * 60 * 1000;
 const LINK_SIGNALS_CHECK_EVERY_MS = 60 * 60 * 1000;
 const FILE_HEAD_BYTES = 64;
+const COMMANDS_BODY_LIMIT = "2mb";
 
 const uploadFileFilter: multer.Options["fileFilter"] = (_req, file, cb) => {
   const fontMimeType = fontMimeTypeForFilename(file.originalname);
@@ -124,7 +127,7 @@ export const scanUploads = async (
     if (files.length === 0) return next();
     res.once("close", () => removeUploadedFiles(files));
 
-    const user = req.user;
+    const user = req.botOwner ?? req.user;
 
     if (!user)
       return next(
@@ -370,6 +373,13 @@ export class Server {
   private initMiddlewares() {
     this.app.use(helmet());
     this.app.use(authMiddleware);
+    this.app.put(
+      [
+        "/applications/:applicationId/commands",
+        "/applications/:applicationId/spaces/:spaceId/commands",
+      ],
+      bodyParser.json({ limit: COMMANDS_BODY_LIMIT }),
+    );
     this.app.use(bodyParser.json());
     this.app.use(bodyParser.urlencoded({ extended: true }));
   }
@@ -442,6 +452,8 @@ export class Server {
     this.initMiddlewares();
     this.initLoggerMiddleware();
     this.app.use(requireAuthMiddleware);
+    this.app.use(botAccessMiddleware);
+    this.app.use(messageContentMiddleware);
     await this.initRoutes();
     this.initErrorHandling();
   }

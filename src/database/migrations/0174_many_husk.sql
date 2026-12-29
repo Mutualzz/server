@@ -1,0 +1,1 @@
+ALTER TABLE "messages" ADD COLUMN "components" jsonb DEFAULT '[]'::jsonb NOT NULL;

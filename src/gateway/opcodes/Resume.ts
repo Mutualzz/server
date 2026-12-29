@@ -1,9 +1,5 @@
-import {
-  GatewayCloseCodes,
-  type GatewayPayload,
-  type RESTSession,
-} from "@mutualzz/types";
-import { getUser, RabbitMQ, redis } from "@mutualzz/util";
+import { GatewayCloseCodes, type GatewayPayload } from "@mutualzz/types";
+import { getUser, RabbitMQ } from "@mutualzz/util";
 import { gatewayResumePayload } from "@mutualzz/validators";
 import { setupListener } from "../Listener";
 import { logger } from "../Logger";
@@ -14,6 +10,7 @@ import {
 } from "../util/SessionEventBuffer";
 import { isAccountBlocked } from "../util/AccountStatus";
 import { restoreHiddenChannels, syncAllSpaces } from "../util/HiddenChannels";
+import { getGatewayLogin } from "../util/Login";
 import { Send } from "../util/Send";
 import { getSession, saveSession } from "../util/Session";
 import { SessionRuntime } from "../util/SessionRuntime";
@@ -47,18 +44,14 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
   const resume = parsed.data;
   const clientSeq = resume.seq ?? 0;
 
-  const rawSession = await redis.get(`rest:sessions:${resume.token}`);
-  if (!rawSession) {
+  const login = await getGatewayLogin(resume.token);
+  if (!login) {
     return failResume(this, "Invalid token");
   }
 
-  const restSession: RESTSession = JSON.parse(rawSession);
   const claimedSession = await getSession(resume.sessionId);
 
-  if (
-    !claimedSession ||
-    claimedSession.userId !== restSession.userId.toString()
-  ) {
+  if (!claimedSession || claimedSession.userId !== login.userId) {
     logger.error(`Session not found for resume: ${resume.sessionId}`);
     return failResume(this, "Invalid session");
   }
@@ -89,7 +82,8 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
 
   this.sessionId = resume.sessionId;
   this.userId = session.userId;
-  this.restSessionId = restSession.sessionId;
+  this.restSessionId = login.restSessionId;
+  this.bot = login.bot;
 
   const claimed = SessionRuntime.claim(resume.sessionId, this);
   if (!claimed) {
@@ -150,8 +144,12 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
     d: {
       sessionId: this.sessionId,
       seq: this.sequence,
-      calls: await CallService.listActiveCallsForUser(this.userId),
-      voiceStates: await collectVisibleVoiceStates(this.userId),
+      ...(this.bot
+        ? {}
+        : {
+            calls: await CallService.listActiveCallsForUser(this.userId),
+            voiceStates: await collectVisibleVoiceStates(this.userId),
+          }),
     },
     s: SessionRuntime.nextSequence(this.sessionId, this),
   });
@@ -160,5 +158,5 @@ export async function onResume(this: WebSocket, data: GatewayPayload) {
     `Session resumed: ${this.sessionId} (replayed ${missed.length} events)`,
   );
 
-  await VoiceStateService.sendRejoinIfNeeded(this);
+  if (!this.bot) await VoiceStateService.sendRejoinIfNeeded(this);
 }

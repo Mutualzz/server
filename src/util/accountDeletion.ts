@@ -1,6 +1,8 @@
 import { deleteCache, invalidateCache } from "@mutualzz/cache";
 import {
   allowLongStatements,
+  applicationBotsTable,
+  applicationsTable,
   bridgesTable,
   channelsTable,
   childSafetyIncidentsTable,
@@ -151,6 +153,17 @@ export const hardDeleteUser = async ({
     return false;
   }
 
+  const ownedBots = await db
+    .select({ id: applicationBotsTable.applicationId })
+    .from(applicationBotsTable)
+    .innerJoin(
+      applicationsTable,
+      eq(applicationsTable.id, applicationBotsTable.applicationId),
+    )
+    .where(eq(applicationsTable.ownerId, userId));
+
+  for (const bot of ownedBots) await hardDeleteUser({ userId: bot.id });
+
   const ownedSpaces = await db
     .select({ id: spacesTable.id })
     .from(spacesTable)
@@ -281,6 +294,15 @@ const hasPendingReport = sql`exists (
     or (${reportsTable.targetType} = 'space' and ${reportsTable.targetId} in (select ${spacesTable.id} from ${spacesTable} where ${spacesTable.ownerId} = ${usersTable.id}))
   )
 )`;
+
+export const userHasPendingReport = async (userId: bigint) => {
+  const [reported] = await db
+    .select({ id: usersTable.id })
+    .from(usersTable)
+    .where(and(eq(usersTable.id, userId), hasPendingReport))
+    .limit(1);
+  return reported !== undefined;
+};
 
 export const purgeScheduledAccountDeletions = async () => {
   const graceCutoff = new Date(Date.now() - ACCOUNT_DELETION_GRACE_MS);

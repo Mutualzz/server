@@ -311,6 +311,63 @@ export async function getBulkPresences(
   );
 }
 
+export const loadSpacesForUser = (userId: string, spaceId?: string) =>
+  db.query.spacesTable
+    .findMany({
+      with: {
+        members: {
+          where: eq(spaceMembersTable.userId, BigInt(userId)),
+          with: {
+            user: { columns: publicUserColumns },
+            roles: true,
+          },
+        },
+        channels: {
+          where: notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
+          with: {
+            roleOverwrites: true,
+            memberOverwrites: true,
+          },
+        },
+        roles: true,
+        owner: {
+          columns: publicUserColumns,
+        },
+      },
+      where: and(
+        spaceId ? eq(spacesTable.id, BigInt(spaceId)) : undefined,
+        or(
+          eq(spacesTable.ownerId, BigInt(userId)),
+          sql`${spacesTable.id} = any(array(
+                    select sm."spaceId" from "space_members" sm
+                    where sm."userId" = ${BigInt(userId)}
+                ))`,
+        ),
+      ),
+    })
+    .then((rawSpaces) =>
+      execNormalizedMany<APISpace>(
+        Promise.resolve(
+          rawSpaces.map((space) => ({
+            ...space,
+            channels: space.channels.map((ch) => ({
+              ...ch,
+              overwrites: [
+                ...ch.roleOverwrites.map((ow) =>
+                  normalizeOverwrite(ow, { userId: null }),
+                ),
+                ...ch.memberOverwrites.map((ow) =>
+                  normalizeOverwrite(ow, { roleId: null }),
+                ),
+              ],
+              roleOverwrites: undefined,
+              memberOverwrites: undefined,
+            })),
+          })),
+        ),
+      ),
+    );
+
 export const prepareReadyData = async (user: APIPrivateUser) => {
   const [
     themes,
@@ -354,58 +411,7 @@ export const prepareReadyData = async (user: APIPrivateUser) => {
       },
     }),
 
-    await db.query.spacesTable
-      .findMany({
-        with: {
-          members: {
-            where: eq(spaceMembersTable.userId, BigInt(user.id)),
-            with: {
-              user: { columns: publicUserColumns },
-              roles: true,
-            },
-          },
-          channels: {
-            where: notInArray(channelsTable.type, [...THREAD_CHANNEL_TYPES]),
-            with: {
-              roleOverwrites: true,
-              memberOverwrites: true,
-            },
-          },
-          roles: true,
-          owner: {
-            columns: publicUserColumns,
-          },
-        },
-        where: or(
-          eq(spacesTable.ownerId, BigInt(user.id)),
-          sql`${spacesTable.id} = any(array(
-                    select sm."spaceId" from "space_members" sm
-                    where sm."userId" = ${BigInt(user.id)}
-                ))`,
-        ),
-      })
-      .then((rawSpaces) =>
-        execNormalizedMany<APISpace>(
-          Promise.resolve(
-            rawSpaces.map((space) => ({
-              ...space,
-              channels: space.channels.map((ch) => ({
-                ...ch,
-                overwrites: [
-                  ...ch.roleOverwrites.map((ow) =>
-                    normalizeOverwrite(ow, { userId: null }),
-                  ),
-                  ...ch.memberOverwrites.map((ow) =>
-                    normalizeOverwrite(ow, { roleId: null }),
-                  ),
-                ],
-                roleOverwrites: undefined,
-                memberOverwrites: undefined,
-              })),
-            })),
-          ),
-        ),
-      ),
+    loadSpacesForUser(user.id),
 
     // Get all the DM Channels
     execNormalizedMany(

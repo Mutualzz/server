@@ -1,0 +1,2 @@
+ALTER TABLE "application_commands" ADD COLUMN "nameLocalizations" jsonb DEFAULT '{}'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "application_commands" ADD COLUMN "descriptionLocalizations" jsonb DEFAULT '{}'::jsonb NOT NULL;

@@ -54,7 +54,7 @@ import {
   validateSpaceUpdateParams,
   zJsonString,
 } from "@mutualzz/validators";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
 import sharp, { type Sharp } from "sharp";
 import { handOverSpaceThemes } from "../../../util/themeSharing.ts";
@@ -84,6 +84,12 @@ import {
   assertKnownGames,
   resolveSpaceTraits,
 } from "@mutualzz/util/spaceProfile.ts";
+
+const joinedSpaceIds = (userId: string) =>
+  db
+    .select({ spaceId: spaceMembersTable.spaceId })
+    .from(spaceMembersTable)
+    .where(eq(spaceMembersTable.userId, BigInt(userId)));
 
 export default class SpacesController {
   static async create(req: Request, res: Response, next: NextFunction) {
@@ -202,6 +208,7 @@ export default class SpacesController {
                 permissionFlags.EmbedLinks |
                 permissionFlags.AddReactions |
                 permissionFlags.ChangeNickname |
+                permissionFlags.UseApplicationCommands |
                 permissionFlags.CreatePublicThreads |
                 permissionFlags.CreatePrivateThreads |
                 permissionFlags.SendMessagesInThreads,
@@ -800,7 +807,7 @@ export default class SpacesController {
 
       const spaces = await execNormalizedMany<APISpace>(
         db.query.spacesTable.findMany({
-          where: sql`EXISTS (SELECT 1 FROM ${spaceMembersTable} WHERE ${spaceMembersTable.spaceId} = ${spacesTable.id} AND ${spaceMembersTable.userId} = ${user.id})`,
+          where: inArray(spacesTable.id, joinedSpaceIds(user.id)),
         }),
       );
 
@@ -843,7 +850,7 @@ export default class SpacesController {
       const spaces = await execNormalizedMany<APISpace>(
         db.query.spacesTable.findMany({
           limit: limit || 50,
-          where: sql`EXISTS (SELECT 1 FROM ${spaceMembersTable} WHERE ${spaceMembersTable.spaceId} = ${spacesTable.id} AND ${spaceMembersTable.userId} = ${user.id})`,
+          where: inArray(spacesTable.id, joinedSpaceIds(user.id)),
         }),
       );
 

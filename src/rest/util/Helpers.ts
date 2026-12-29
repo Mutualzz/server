@@ -98,3 +98,13 @@ export const assertNoPermissionEscalation = (
       "Cannot grant bitfield you do not have",
     );
 };
+
+export const assertNotBotRole = (role: {
+  botUserId?: bigint | string | null;
+}) => {
+  if (role.botUserId)
+    throw new HttpException(
+      HttpStatusCode.Forbidden,
+      "This role belongs to a bot. Remove the bot to remove the role",
+    );
+};

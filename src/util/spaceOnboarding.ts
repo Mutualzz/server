@@ -208,7 +208,7 @@ export async function assertOnboardingValid(
       for (const channelId of option.channelIds) assertChannel(channelId, true);
       for (const roleId of option.roleIds) {
         const role = rolesById.get(roleId);
-        if (!role || roleId === String(space.id))
+        if (!role || role.botUserId || roleId === String(space.id))
           throw new HttpException(HttpStatusCode.BadRequest, "Invalid role");
         if (!isRoleSafeForOnboarding(role))
           throw new HttpException(

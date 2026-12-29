@@ -5,6 +5,7 @@ import { revokeAllSessions } from "@mutualzz/rest/util/Session";
 import type { StaffActionType } from "@mutualzz/types";
 import { eq } from "drizzle-orm";
 import { buildAppealUrl, generateAppealToken } from "./Appeals";
+import { closeOwnedBotSessions } from "./bots";
 import { fireAndForget } from "./fireAndForget";
 import { getUser } from "./Helpers";
 import { postmark } from "./Postmark";
@@ -59,6 +60,7 @@ export const setUserDisabled = async ({
 
   if (disabled) {
     await revokeAllSessions(target.id);
+    await closeOwnedBotSessions(target.id);
 
     fireAndForget(
       () =>

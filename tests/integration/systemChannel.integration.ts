@@ -163,4 +163,35 @@ describe("system channel", () => {
     }
     assert.fail("System channel was not cleared");
   });
+
+  test("messages of a deleted user can be removed, not edited", async () => {
+    const messageId = "987654321";
+    const path = `/channels/${OPEN_CHANNEL_ID}/messages/${messageId}`;
+    await server.pool.query(
+      `insert into messages (id, "channelId", "spaceId", "authorId", content)
+       values ($1, $2, $3, null, 'Left behind')`,
+      [messageId, OPEN_CHANNEL_ID, SPACE_ID],
+    );
+
+    const edited = await server.request("PATCH", path, {
+      token: tokens.owner,
+      body: { content: "Mine now" },
+    });
+    assert.equal(edited.status, 403, JSON.stringify(edited.body));
+
+    const refused = await server.request("DELETE", path, {
+      token: tokens.member,
+    });
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+
+    const deleted = await server.request("DELETE", path, {
+      token: tokens.owner,
+    });
+    assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+    const { rowCount } = await server.pool.query(
+      "select 1 from messages where id = $1",
+      [messageId],
+    );
+    assert.equal(rowCount, 0);
+  });
 });

@@ -4,6 +4,7 @@ import type { Data } from "ws";
 import { logger } from "../Logger";
 import OPCodeHandlers, { type OPCodeHandler } from "../opcodes";
 import { OPCODE_LIMITS } from "../util";
+import { canUseOpcode } from "../util/Bots";
 import { checkGlobalRateLimit, checkRateLimit } from "../util/RateLimit";
 import type { WebSocket } from "../util/WebSocket";
 
@@ -97,6 +98,12 @@ export default async function Message(this: WebSocket, buffer: Data) {
     logger.error(`Unknown Opcode: ${decoded.op}`);
     return;
   }
+
+  if (!canUseOpcode(this, decoded.op))
+    return this.close(
+      GatewayCloseCodes.MissingPermissions,
+      `Bots can't use opcode ${decoded.op}`,
+    );
 
   try {
     await handler.call(this, decoded);

@@ -1,20 +1,49 @@
-import { applicationsTable, db } from "@mutualzz/database";
-import type { APIApplication, APIPublicApplication } from "@mutualzz/types";
+import {
+  editableApplicationBotFlags,
+  permissionFlagsMask,
+} from "@mutualzz/bitfield";
+import {
+  applicationBotsTable,
+  applicationsTable,
+  db,
+  usersTable,
+} from "@mutualzz/database";
+import type {
+  APIApplication,
+  APIApplicationBotWithToken,
+  APIPublicApplication,
+} from "@mutualzz/types";
 import { HttpException, HttpStatusCode } from "@mutualzz/types";
 import {
+  botUserValues,
+  pickBotUsername,
+  closeBotSessions,
   deleteApplicationIcon,
+  emitEvent,
   execNormalized,
   execNormalizedMany,
+  fireAndForget,
+  generateBotToken,
+  hardDeleteUser,
+  hashBotToken,
   Snowflake,
+  toAPIApplicationBot,
   uploadApplicationIcon,
+  userHasPendingReport,
 } from "@mutualzz/util";
 import {
   MAX_APPLICATIONS_PER_USER,
+  validateApplicationBotCreate,
+  validateApplicationBotUpdate,
   validateApplicationCreate,
   validateApplicationParams,
   validateApplicationUpdate,
 } from "@mutualzz/validators";
 import { desc, eq } from "drizzle-orm";
+import {
+  announceCommandsUpdate,
+  loadBotSpaceIds,
+} from "@mutualzz/util/commandUpdates";
 import type { NextFunction, Request, Response } from "express";
 
 function requireUser(req: Request) {
@@ -39,6 +68,21 @@ async function loadOwnedApplication(applicationId: string, userId: string) {
     throw new HttpException(HttpStatusCode.NotFound, "Application not found");
 
   return application;
+}
+
+async function loadOwnedBot(applicationId: string, userId: string) {
+  await loadOwnedApplication(applicationId, userId);
+
+  const bot = await db.query.applicationBotsTable.findFirst({
+    where: eq(applicationBotsTable.applicationId, BigInt(applicationId)),
+  });
+  if (!bot)
+    throw new HttpException(
+      HttpStatusCode.NotFound,
+      "This application has no bot",
+    );
+
+  return bot;
 }
 
 async function updateApplication(
@@ -116,6 +160,143 @@ export default class ApplicationsController {
         );
 
       res.status(HttpStatusCode.Created).json(application);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async createBot(req: Request, res: Response, next: NextFunction) {
+    try {
+      const user = requireUser(req);
+      const { applicationId } = validateApplicationParams.parse(req.params);
+      const { name } = validateApplicationBotCreate.parse(req.body ?? {});
+      const application = await loadOwnedApplication(applicationId, user.id);
+
+      const token = generateBotToken(applicationId);
+      const botName = name ?? application.name;
+      const username = await pickBotUsername(botName);
+
+      const bot = await db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(applicationBotsTable)
+          .values({
+            applicationId: BigInt(applicationId),
+            tokenHash: hashBotToken(token),
+          })
+          .onConflictDoNothing({ target: applicationBotsTable.applicationId })
+          .returning();
+
+        if (!created)
+          throw new HttpException(
+            HttpStatusCode.BadRequest,
+            "This application already has a bot",
+          );
+
+        await tx
+          .insert(usersTable)
+          .values(botUserValues(applicationId, botName, username));
+
+        return created;
+      });
+
+      const response: APIApplicationBotWithToken = {
+        ...toAPIApplicationBot(bot),
+        token,
+      };
+
+      res.status(HttpStatusCode.Created).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async resetBotToken(req: Request, res: Response, next: NextFunction) {
+    try {
+      const user = requireUser(req);
+      const { applicationId } = validateApplicationParams.parse(req.params);
+      await loadOwnedApplication(applicationId, user.id);
+
+      const token = generateBotToken(applicationId);
+
+      const [bot] = await db
+        .update(applicationBotsTable)
+        .set({ tokenHash: hashBotToken(token) })
+        .where(eq(applicationBotsTable.applicationId, BigInt(applicationId)))
+        .returning();
+
+      if (!bot)
+        throw new HttpException(
+          HttpStatusCode.NotFound,
+          "This application has no bot",
+        );
+
+      closeBotSessions(applicationId);
+
+      const response: APIApplicationBotWithToken = {
+        ...toAPIApplicationBot(bot),
+        token,
+      };
+
+      res.status(HttpStatusCode.Success).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async getBot(req: Request, res: Response, next: NextFunction) {
+    try {
+      const user = requireUser(req);
+      const { applicationId } = validateApplicationParams.parse(req.params);
+      const bot = await loadOwnedBot(applicationId, user.id);
+
+      res.status(HttpStatusCode.Success).json(toAPIApplicationBot(bot));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async updateBot(req: Request, res: Response, next: NextFunction) {
+    try {
+      const user = requireUser(req);
+      const { applicationId } = validateApplicationParams.parse(req.params);
+      const body = validateApplicationBotUpdate.parse(req.body);
+      const bot = await loadOwnedBot(applicationId, user.id);
+
+      const flags =
+        body.flags === undefined
+          ? bot.flags
+          : (bot.flags & ~editableApplicationBotFlags) |
+            (BigInt(body.flags) & editableApplicationBotFlags);
+
+      const defaultPermissions =
+        body.defaultPermissions === undefined
+          ? bot.defaultPermissions
+          : BigInt(body.defaultPermissions) & permissionFlagsMask;
+
+      const [updated] = await db
+        .update(applicationBotsTable)
+        .set({ flags, defaultPermissions })
+        .where(eq(applicationBotsTable.applicationId, BigInt(applicationId)))
+        .returning();
+
+      if (!updated)
+        throw new HttpException(
+          HttpStatusCode.NotFound,
+          "This application has no bot",
+        );
+
+      const response = toAPIApplicationBot(updated);
+      fireAndForget(
+        () =>
+          emitEvent({
+            event: "ApplicationBotUpdate",
+            user_id: applicationId,
+            data: response,
+          }),
+        { label: "event:ApplicationBotUpdate" },
+      );
+
+      res.status(HttpStatusCode.Success).json(response);
     } catch (error) {
       next(error);
     }
@@ -212,12 +393,22 @@ export default class ApplicationsController {
       const { applicationId } = validateApplicationParams.parse(req.params);
       const application = await loadOwnedApplication(applicationId, user.id);
 
+      if (await userHasPendingReport(BigInt(applicationId)))
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "This bot has a report under review, so it can't be deleted yet",
+        );
+
       if (application.icon)
         await deleteApplicationIcon(applicationId, application.icon);
+
+      const spaceIds = await loadBotSpaceIds(applicationId);
+      await hardDeleteUser({ userId: BigInt(applicationId) });
 
       await db
         .delete(applicationsTable)
         .where(eq(applicationsTable.id, BigInt(applicationId)));
+      announceCommandsUpdate(applicationId, spaceIds);
 
       res.status(HttpStatusCode.Success).json({ id: application.id });
     } catch (error) {

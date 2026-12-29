@@ -26,6 +26,7 @@ import {
   clearChannelVisibility,
 } from "./util/ChannelVisibility";
 import { canSeeNsfw, stripNsfwMessagesFor } from "@mutualzz/util/nsfw";
+import { canGetEvent, hideContentFromBot } from "./util/Bots";
 import { restrictChannelEvent, syncChannelsAfter } from "./util/HiddenChannels";
 import {
   recheckMemberList,
@@ -269,6 +270,10 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       }
       return;
     }
+    case "ApplicationBotUpdate": {
+      if (this.bot) this.bot.flags = BigInt(data.flags);
+      break;
+    }
     case "SpaceMemberRemove": {
       const spaceId = String(data?.spaceId ?? data?.space_id);
       if (String(data?.userId) === this.userId)
@@ -394,6 +399,8 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       break;
   }
 
+  if (!canGetEvent(this, event)) return;
+
   try {
     if (
       event === "PresenceUpdate" &&
@@ -453,7 +460,7 @@ export async function consume(this: WebSocket, opts: EventOpts) {
       await Send(this, {
         op: "Dispatch",
         t: event,
-        d: visibleOutgoing,
+        d: hideContentFromBot(this, visibleOutgoing),
         s: SessionRuntime.nextSequence(this.sessionId, this),
       });
     syncChannelsAfter(this, event, data);

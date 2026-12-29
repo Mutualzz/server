@@ -18,6 +18,7 @@ import { logger } from "@mutualzz/rest";
 import {
   bucketName,
   dominantHex,
+  closeOwnedBotSessions,
   emitEvent,
   execNormalized,
   fireAndForgetAll,
@@ -31,6 +32,8 @@ import {
   upsertPushToken,
   Snowflake,
   emitUserUpdate,
+  isBotAccount,
+  pickBotUsername,
 } from "@mutualzz/util";
 import { revokeAllSessions } from "@mutualzz/rest/util";
 import type {
@@ -96,8 +99,11 @@ export default class MeController {
           "Provide either defaultAvatar or avatar, not both",
         );
 
-      if (globalName && globalName !== user.globalName)
+      if (globalName && globalName !== user.globalName) {
         user.globalName = globalName;
+        if (isBotAccount(user))
+          user.username = await pickBotUsername(globalName, user.username);
+      }
 
       if (avatarFile) {
         if (user.avatar && !user.previousAvatars.includes(user.avatar)) {
@@ -302,6 +308,7 @@ export default class MeController {
         db
           .update(usersTable)
           .set({
+            username: user.username,
             globalName: user.globalName,
             avatar: user.avatar,
             accentColor: user.accentColor,
@@ -1111,6 +1118,8 @@ export default class MeController {
         deleteCache("authUser", user.id),
         deleteCache("user", user.id),
       ]);
+
+      await closeOwnedBotSessions(user.id);
 
       fireAndForgetAll([
         {

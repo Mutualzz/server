@@ -49,6 +49,7 @@ import {
   assertHierarchyCanAffectRole,
   assertHierarchyCanSetPosition,
   assertNoPermissionEscalation,
+  assertNotBotRole,
   assertNotEveryoneDelete,
   getActorTopRolePosition,
 } from "@mutualzz/rest/util";
@@ -373,6 +374,8 @@ export default class RolesController {
 
       if (!role)
         throw new HttpException(HttpStatusCode.NotFound, "Role not found");
+
+      assertNotBotRole(role);
 
       const actorIsOwner = String(user.id) === String(space.ownerId);
       const actorIsAdmin =

@@ -2,6 +2,7 @@ import { deflateSync, unzipSync } from "node:zlib";
 import type { Compression } from "./Negotation";
 
 const MAX_DECOMPRESSED_BYTES = 8 * 1024 * 1024;
+const COMPRESSED_FIRST_BYTES = new Set([0x78, 0x1f]);
 
 export interface Compressor {
     name: Compression;
@@ -22,9 +23,11 @@ export async function createCompressor(name: Compression): Promise<Compressor> {
             compress: (bytes) => deflateSync(bytes, { level: 6 }),
             decompress: (bytes) =>
                 toUint8Array(
-                    unzipSync(bytes, {
-                        maxOutputLength: MAX_DECOMPRESSED_BYTES,
-                    }),
+                    COMPRESSED_FIRST_BYTES.has(bytes[0])
+                        ? unzipSync(bytes, {
+                              maxOutputLength: MAX_DECOMPRESSED_BYTES,
+                          })
+                        : bytes,
                 ),
         };
     }

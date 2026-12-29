@@ -1,3 +1,4 @@
+import { RelationshipType } from "@mutualzz/types";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import {
@@ -162,6 +163,39 @@ describe("channel access", () => {
 });
 
 describe("messages", () => {
+  test("mentions can tell a deleted account from a hidden one", async () => {
+    const [visibleId, hiddenId, deletedId] = [
+      "262977361824317441",
+      "262977361824317442",
+      "262977361824317443",
+    ];
+    for (const id of [visibleId, hiddenId, deletedId])
+      await server.pool.query(
+        `insert into users (id, username, email, "accentColor", "defaultAvatar", "dateOfBirth", hash)
+         values ($1, $2, $3, '#ffffff', '{"type":0}', '2000-01-01', '!')`,
+        [id, `mentioned${id}`, `${id}@example.com`],
+      );
+    await server.pool.query(
+      `insert into relationships (id, "userId", "otherUserId", type) values (1, $1, $2, $3)`,
+      [hiddenId, USER_IDS.member, RelationshipType.Blocked],
+    );
+    await server.pool.query("delete from users where id = $1", [deletedId]);
+
+    const { status, body } = await server.request("POST", "/links/resolve", {
+      token: tokens.member,
+      body: {
+        postIds: [],
+        usernames: [visibleId, hiddenId, deletedId, "nobody"],
+      },
+    });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(
+      body.users.map((user: { id: string }) => user.id),
+      [visibleId],
+    );
+    assert.deepEqual(body.deletedUserIds, [deletedId]);
+  });
+
   test("a sent message is saved", async () => {
     const { body } = await sendMessage("member", OPEN_CHANNEL_ID, "saved");
     assert.equal(body.content, "saved");

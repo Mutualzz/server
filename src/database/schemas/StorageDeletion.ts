@@ -7,7 +7,11 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 
-export type StorageDeletionTarget = "message" | "post" | "scheduled_message";
+export type StorageDeletionTarget =
+  | "message"
+  | "post"
+  | "scheduled_message"
+  | "interaction";
 
 export const storageDeletionsTable = pgTable(
   "storage_deletions",
