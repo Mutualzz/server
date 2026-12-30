@@ -42,8 +42,11 @@ import {
 import { desc, eq } from "drizzle-orm";
 import {
   announceCommandsUpdate,
+  announceUserCommandsUpdate,
+  loadInstalledUserIds,
   loadBotSpaceIds,
 } from "@mutualzz/util/commandUpdates";
+import { isDeepStrictEqual } from "node:util";
 import type { NextFunction, Request, Response } from "express";
 
 function requireUser(req: Request) {
@@ -273,9 +276,11 @@ export default class ApplicationsController {
           ? bot.defaultPermissions
           : BigInt(body.defaultPermissions) & permissionFlagsMask;
 
+      const integrationTypes = body.integrationTypes ?? bot.integrationTypes;
+
       const [updated] = await db
         .update(applicationBotsTable)
-        .set({ flags, defaultPermissions })
+        .set({ flags, defaultPermissions, integrationTypes })
         .where(eq(applicationBotsTable.applicationId, BigInt(applicationId)))
         .returning();
 
@@ -295,6 +300,8 @@ export default class ApplicationsController {
           }),
         { label: "event:ApplicationBotUpdate" },
       );
+      if (!isDeepStrictEqual(updated.integrationTypes, bot.integrationTypes))
+        announceUserCommandsUpdate(applicationId);
 
       res.status(HttpStatusCode.Success).json(response);
     } catch (error) {
@@ -402,13 +409,17 @@ export default class ApplicationsController {
       if (application.icon)
         await deleteApplicationIcon(applicationId, application.icon);
 
-      const spaceIds = await loadBotSpaceIds(applicationId);
+      const [spaceIds, installedUserIds] = await Promise.all([
+        loadBotSpaceIds(applicationId),
+        loadInstalledUserIds(applicationId),
+      ]);
       await hardDeleteUser({ userId: BigInt(applicationId) });
 
       await db
         .delete(applicationsTable)
         .where(eq(applicationsTable.id, BigInt(applicationId)));
       announceCommandsUpdate(applicationId, spaceIds);
+      announceUserCommandsUpdate(applicationId, installedUserIds);
 
       res.status(HttpStatusCode.Success).json({ id: application.id });
     } catch (error) {

@@ -60,6 +60,7 @@ const BOT_ROUTES = [
 
   "POST /interactions/:token/replies",
   "PATCH /interactions/:token/replies/:id",
+  "DELETE /interactions/:token/replies/:id",
   "PATCH /interactions/:token/message",
   "POST /interactions/:token/modal",
   "POST /interactions/:token/choices",

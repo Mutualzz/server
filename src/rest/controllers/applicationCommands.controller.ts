@@ -1,6 +1,14 @@
 import { permissionFlagsMask } from "@mutualzz/bitfield";
-import { applicationCommandsTable, db } from "@mutualzz/database";
-import { HttpException, HttpStatusCode } from "@mutualzz/types";
+import {
+  applicationBotsTable,
+  applicationCommandsTable,
+  db,
+} from "@mutualzz/database";
+import {
+  type APIApplicationCommand,
+  HttpException,
+  HttpStatusCode,
+} from "@mutualzz/types";
 import { getMember, Snowflake } from "@mutualzz/util";
 import {
   listChannelCommands,
@@ -8,7 +16,10 @@ import {
 } from "@mutualzz/util/applicationCommands";
 import { requestChoices } from "@mutualzz/util/commandAutocomplete";
 import { resolveCommandEmojis } from "@mutualzz/util/commandEmojis";
-import { announceCommandsUpdate } from "@mutualzz/util/commandUpdates";
+import {
+  announceCommandsUpdate,
+  announceUserCommandsUpdate,
+} from "@mutualzz/util/commandUpdates";
 import { runCommand } from "@mutualzz/util/interactions";
 import {
   validateApplicationCommands,
@@ -58,6 +69,38 @@ const getCommandScope = async (req: Request): Promise<CommandScope> => {
     throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
   return { applicationId: BigInt(applicationId), spaceId: BigInt(spaceId) };
+};
+
+const checkInstallPlaces = async (
+  { applicationId, spaceId }: CommandScope,
+  commands: Pick<
+    APIApplicationCommand,
+    "name" | "integrationTypes" | "contexts"
+  >[],
+) => {
+  const limited = commands.filter(
+    ({ integrationTypes, contexts }) => integrationTypes || contexts,
+  );
+  if (limited.length === 0) return;
+
+  if (spaceId !== null)
+    throw new HttpException(
+      HttpStatusCode.BadRequest,
+      "Commands for one space can't have integrationTypes or contexts",
+    );
+
+  const bot = await db.query.applicationBotsTable.findFirst({
+    columns: { integrationTypes: true },
+    where: eq(applicationBotsTable.applicationId, applicationId),
+  });
+  const refused = limited.find(({ integrationTypes }) =>
+    integrationTypes?.some((type) => !bot?.integrationTypes.includes(type)),
+  );
+  if (refused)
+    throw new HttpException(
+      HttpStatusCode.BadRequest,
+      `${refused.name} uses an integration type that's turned off for your app`,
+    );
 };
 
 const isInScope = ({ applicationId, spaceId }: CommandScope) =>
@@ -142,6 +185,7 @@ export default class ApplicationCommandsController {
         validateApplicationCommands.parse(req.body),
         String(req.user.id),
       );
+      await checkInstallPlaces(scope, commands);
 
       const isKept = or(
         ...commands.map(({ type, name }) =>
@@ -179,6 +223,8 @@ export default class ApplicationCommandsController {
               nsfw: command.nsfw,
               confirm: command.confirm,
               cooldown: command.cooldown,
+              integrationTypes: command.integrationTypes,
+              contexts: command.contexts,
             })),
           )
           .onConflictDoUpdate({
@@ -196,6 +242,8 @@ export default class ApplicationCommandsController {
               defaultPermissions: sql`excluded."defaultPermissions"`,
               nsfw: sql`excluded."nsfw"`,
               confirm: sql`excluded."confirm"`,
+              integrationTypes: sql`excluded."integrationTypes"`,
+              contexts: sql`excluded."contexts"`,
               cooldown: sql`excluded."cooldown"`,
               updatedAt: new Date(),
             },
@@ -204,11 +252,13 @@ export default class ApplicationCommandsController {
         return { previous, saved };
       });
 
-      if (!isDeepStrictEqual(byId(previous), byId(saved)))
-        announceCommandsUpdate(
-          String(scope.applicationId),
-          scope.spaceId === null ? undefined : [String(scope.spaceId)],
-        );
+      if (!isDeepStrictEqual(byId(previous), byId(saved))) {
+        const applicationId = String(scope.applicationId);
+        if (scope.spaceId === null) {
+          announceCommandsUpdate(applicationId);
+          announceUserCommandsUpdate(applicationId);
+        } else announceCommandsUpdate(applicationId, [String(scope.spaceId)]);
+      }
 
       res.status(HttpStatusCode.Success).json(saved.map(toAPICommand));
     } catch (error) {

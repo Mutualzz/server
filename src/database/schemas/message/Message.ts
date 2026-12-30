@@ -6,6 +6,7 @@ import type {
   APIMessageEmbed,
   APIMessageInteraction,
   APIMessageMention,
+  AuthorizingIntegrationOwners,
 } from "@mutualzz/types";
 import { relations, sql } from "drizzle-orm";
 import {
@@ -81,6 +82,7 @@ export const messagesTable = pgTable(
 
     mentions: jsonb().$type<APIMessageMention[]>().notNull().default([]),
     interaction: jsonb().$type<APIMessageInteraction>(),
+    authorizingIntegrationOwners: jsonb().$type<AuthorizingIntegrationOwners>(),
     components: jsonb().$type<APIComponentRow[]>().notNull().default([]),
   },
   (table) => [

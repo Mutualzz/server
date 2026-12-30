@@ -19,19 +19,16 @@ import {
   parsePickedDate,
 } from "@mutualzz/validators";
 import { and, eq } from "drizzle-orm";
-import { getMember } from "./Helpers";
+import { getMember, isChannelRecipient } from "./Helpers";
 import { createFileFolder, isAllowedFile } from "./interactionFiles";
 import { uploadMessageAttachments } from "./messages/attachments";
 import { checkPickedEmoji } from "./pickerValues";
 import { requireChannelPermissions } from "./permissions";
 
 export interface CommandPlace {
-  spaceId: string;
-  userId: string;
-}
-
-export interface ChannelPlace extends CommandPlace {
+  spaceId: string | null;
   channelId: string;
+  userId: string;
 }
 
 interface SentOption {
@@ -41,10 +38,17 @@ interface SentOption {
 
 type UploadedFile = Express.Multer.File;
 
-export const isSpaceMember = async (spaceId: string, userId: string) =>
-  isSnowflake(userId) && !!(await getMember(spaceId, userId, true));
+export const isInPlace = async (
+  { spaceId, channelId }: CommandPlace,
+  userId: string,
+) =>
+  isSnowflake(userId) &&
+  (spaceId === null
+    ? isChannelRecipient(channelId, userId)
+    : !!(await getMember(spaceId, userId, true)));
 
-export const isSpaceRole = async (spaceId: string, roleId: string) =>
+export const isSpaceRole = async (spaceId: string | null, roleId: string) =>
+  spaceId !== null &&
   isSnowflake(roleId) &&
   !!(await db.query.rolesTable.findFirst({
     columns: { id: true },
@@ -58,7 +62,7 @@ export const findVisibleChannel = async (
   { spaceId, userId }: CommandPlace,
   channelId: string,
 ) => {
-  if (!isSnowflake(channelId)) return null;
+  if (spaceId === null || !isSnowflake(channelId)) return null;
 
   try {
     const { space, channel } = await requireChannelPermissions({
@@ -117,10 +121,11 @@ const findProblem = async (
     case ApplicationCommandOptionType.Boolean:
       return typeof value === "boolean" ? null : "must be true or false";
     case ApplicationCommandOptionType.User:
-      return typeof value === "string" &&
-        (await isSpaceMember(place.spaceId, value))
+      return typeof value === "string" && (await isInPlace(place, value))
         ? null
-        : "must be a member of this space";
+        : place.spaceId === null
+          ? "must be someone in this DM"
+          : "must be a member of this space";
     case ApplicationCommandOptionType.Channel:
       return typeof value === "string"
         ? findChannelProblem(option.channelTypes, value, place)
@@ -133,9 +138,11 @@ const findProblem = async (
     case ApplicationCommandOptionType.Mentionable:
       return typeof value === "string" &&
         ((await isSpaceRole(place.spaceId, value)) ||
-          (await isSpaceMember(place.spaceId, value)))
+          (await isInPlace(place, value)))
         ? null
-        : "must be a member or role in this space";
+        : place.spaceId === null
+          ? "must be someone in this DM"
+          : "must be a member or role in this space";
     case ApplicationCommandOptionType.Date: {
       const date =
         typeof value === "string" ? parsePickedDate(option.style, value) : null;
@@ -170,7 +177,7 @@ const findProblem = async (
 const readValue = async (
   option: APIApplicationCommandOption,
   value: InteractionOptionValue,
-  place: ChannelPlace,
+  place: CommandPlace,
 ): Promise<Omit<APIInteractionValueOption, "name" | "type">> => {
   const text = String(value);
 
@@ -193,7 +200,7 @@ const readValue = async (
 const readValues = async (
   { type }: APIApplicationCommandOption,
   values: InteractionOptionValue[],
-  { spaceId }: ChannelPlace,
+  { spaceId }: CommandPlace,
 ): Promise<Omit<APIInteractionListOption, "name" | "type">> => {
   if (type !== ApplicationCommandOptionType.Mentionable) return { values };
 
@@ -229,7 +236,7 @@ const readList = (
 export const checkCommandOptions = async (
   options: APIApplicationCommandOption[],
   sentOptions: SentOption[],
-  place: ChannelPlace,
+  place: CommandPlace,
   files: UploadedFile[] = [],
 ) => {
   const sentValues = new Map(

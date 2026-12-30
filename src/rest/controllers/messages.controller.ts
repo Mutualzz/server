@@ -1,18 +1,12 @@
-import { recordThreadMessageDeleted } from "@mutualzz/util/threads";
-import {
-  deleteCache,
-  getCache,
-  invalidateCache,
-  setCache,
-} from "@mutualzz/cache";
+import { getCache, invalidateCache, setCache } from "@mutualzz/cache";
 import { db, messagesTable, toPublicUser } from "@mutualzz/database";
 import {
   type APIChannel,
   type APIMessage,
   ChannelType,
+  getInstallingUserId,
   HttpException,
   HttpStatusCode,
-  isThreadChannelType,
   MessageType,
   ReadStateType,
   NotificationLevel,
@@ -64,6 +58,7 @@ import {
 import { ackMessages } from "@mutualzz/util/messages/ackMessages";
 import { createMessage } from "@mutualzz/util/messages/createMessage";
 import { findMessagePage } from "@mutualzz/util/messages/messagePage";
+import { removeMessage } from "@mutualzz/util/messages/removeMessage";
 import {
   readAttachmentNsfw,
   readAttachmentSpoilers,
@@ -283,6 +278,7 @@ export default class MessagesController {
 
         permissions = perms;
       }
+      await assertDmRecipient(channel, user.id);
 
       let message = await getCache("message", messageId);
       if (!message || String(message.channelId) !== String(channel.id))
@@ -306,17 +302,19 @@ export default class MessagesController {
         message.authorId === String(user.id) &&
         Number(message.type) !== MessageType.MemberJoin &&
         Number(message.type) !== MessageType.AutoModAlert;
+      const isCommandUser =
+        getInstallingUserId(message.authorizingIntegrationOwners) ===
+        String(user.id);
+      const isOwn = isAuthor || isCommandUser;
       const canModerate =
         Boolean(channel.spaceId) && permissions?.has("ManageMessages");
 
-      if (!isAuthor && !canModerate)
+      if (!isOwn && !canModerate)
         throw new HttpException(HttpStatusCode.Forbidden, "Missing permission");
 
-      await db
-        .delete(messagesTable)
-        .where(eq(messagesTable.id, BigInt(message.id)));
+      await removeMessage(channel, message.id);
 
-      if (channel.spaceId && !isAuthor)
+      if (channel.spaceId && !isOwn)
         recordSpaceAudit({
           spaceId: channel.spaceId,
           actorId: user.id,
@@ -327,37 +325,6 @@ export default class MessagesController {
         });
 
       res.status(HttpStatusCode.Success).json(message);
-
-      fireAndForgetAll([
-        ...(isThreadChannelType(channel.type)
-          ? [
-              {
-                label: "thread:messageDeleted",
-                run: () => recordThreadMessageDeleted(String(channel.id)),
-              },
-            ]
-          : []),
-        {
-          label: "event:MessageDelete",
-          run: () =>
-            emitEvent({
-              event: "MessageDelete",
-              channel_id: channel.id,
-              data: {
-                id: message.id,
-                channelId: message.channelId,
-              },
-            }),
-        },
-        {
-          label: "cache:delete:message",
-          run: () => deleteCache("message", messageId),
-        },
-        {
-          label: "cache:invalidate:messages",
-          run: () => invalidateCache("messages", channel.id),
-        },
-      ]);
     } catch (err) {
       next(err);
     }

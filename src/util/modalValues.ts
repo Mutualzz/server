@@ -10,15 +10,10 @@ import {
   HttpStatusCode,
 } from "@mutualzz/types";
 import { parsePickedColor } from "@mutualzz/validators";
+import type { CommandPlace } from "./commandOptions";
 import { isAllowedFile } from "./interactionFiles";
 import { checkMenuValues, checkValueCount } from "./menuValues";
 import { checkPickedDate, checkPickedEmoji } from "./pickerValues";
-
-export interface ModalPlace {
-  spaceId: string;
-  channelId: string;
-  userId: string;
-}
 
 type UploadedFile = Express.Multer.File;
 
@@ -80,7 +75,7 @@ const readValue = async (
   field: APIModalField,
   answer: Partial<APIModalAnswer>,
   files: UploadedFile[],
-  place: ModalPlace,
+  place: CommandPlace,
 ): Promise<CheckedValue> => {
   if (field.type !== ComponentType.FileUpload && files.length > 0)
     refuse("This doesn't take files");
@@ -135,7 +130,7 @@ export const checkModalValues = (
   fields: APIModalField[],
   answers: APIModalAnswer[],
   filesByField: UploadedFile[][],
-  place: ModalPlace,
+  place: CommandPlace,
 ): Promise<APIModalValue[]> => {
   const answersById = new Map(
     answers.map((answer) => [answer.customId, answer]),

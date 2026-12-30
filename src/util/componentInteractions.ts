@@ -4,6 +4,8 @@ import {
   HttpStatusCode,
   InteractionType,
   ComponentType,
+  ApplicationIntegrationType,
+  type AuthorizingIntegrationOwners,
   type APIActionButton,
   type APIComponentInteractionData,
   type APIComponentRow,
@@ -18,14 +20,16 @@ import {
 import { and, eq } from "drizzle-orm";
 import { findEphemeralReply } from "./interactionReplies";
 import { requireNotRestricted } from "./permissions/restriction";
-import { requireChannelPermissions } from "./permissions/channel";
-import { canBotViewChannel } from "./applicationCommands";
+import type { CommandPlace } from "./commandOptions";
+import { requireChannelAccess } from "./permissions/channelAccess";
+import { canUseAppIn, type InstalledApp } from "./installedApp";
 import { startInteraction } from "./interactions";
 import { checkMenuValues } from "./menuValues";
 import { checkPickedDate, checkPickedEmoji } from "./pickerValues";
 
 interface ComponentMessage {
   applicationId: string;
+  authorizingIntegrationOwners?: AuthorizingIntegrationOwners | null;
   components: APIComponentRow[];
 }
 
@@ -35,7 +39,11 @@ const findMessage = async (
   userId: string,
 ): Promise<ComponentMessage | null> => {
   const message = await db.query.messagesTable.findFirst({
-    columns: { authorId: true, components: true },
+    columns: {
+      authorId: true,
+      components: true,
+      authorizingIntegrationOwners: true,
+    },
     where: and(
       eq(messagesTable.id, BigInt(messageId)),
       eq(messagesTable.channelId, BigInt(channelId)),
@@ -46,6 +54,7 @@ const findMessage = async (
     return {
       applicationId: message.authorId.toString(),
       components: message.components,
+      authorizingIntegrationOwners: message.authorizingIntegrationOwners,
     };
 
   const reply = await findEphemeralReply(messageId, userId);
@@ -96,16 +105,10 @@ const requireOneValue = (values: string[]) => {
   return values[0];
 };
 
-interface InteractionPlace {
-  spaceId: string;
-  channelId: string;
-  userId: string;
-}
-
 const readPickedValue = async (
   component: UsableComponent,
   values: string[] | undefined,
-  place: InteractionPlace,
+  place: CommandPlace,
 ) => {
   switch (component.type) {
     case ComponentType.Button:
@@ -148,19 +151,31 @@ export const interactWithComponent = async ({
 }: ComponentInteractionInput) => {
   requireNotRestricted(user);
 
-  const { space } = await requireChannelPermissions({
+  const { space } = await requireChannelAccess({
     channelId,
     userId: user.id,
     needed: ["ViewChannel"],
   });
 
   const message = await findMessage(channelId, messageId, user.id);
-  if (!message || !(await canBotViewChannel(message.applicationId, channelId)))
+  const spaceId = space ? String(space.id) : null;
+  const authorizingIntegrationOwners =
+    message?.authorizingIntegrationOwners ??
+    (spaceId && { [ApplicationIntegrationType.SpaceInstall]: spaceId });
+  const app: InstalledApp | null =
+    message && authorizingIntegrationOwners
+      ? {
+          applicationId: message.applicationId,
+          spaceId,
+          authorizingIntegrationOwners,
+        }
+      : null;
+  if (!message || !app || !(await canUseAppIn(app, channelId)))
     throw new HttpException(HttpStatusCode.NotFound, "Message not found");
 
   const component = requireUsableComponent(message.components, customId);
   const picked = await readPickedValue(component, values, {
-    spaceId: space.id,
+    spaceId,
     channelId,
     userId: user.id,
   });
@@ -168,8 +183,7 @@ export const interactWithComponent = async ({
 
   return startInteraction({
     userId: user.id,
-    applicationId: message.applicationId,
-    spaceId: space.id,
+    ...app,
     channelId,
     source: {
       type: InteractionType.Component,

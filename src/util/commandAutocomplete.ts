@@ -20,6 +20,7 @@ import {
   requireRunnableCommand,
   startInteraction,
 } from "./interactions";
+import { getPermissionUserId } from "./installedApp";
 import { withEmojis } from "./messages/componentEmojis";
 import { emitEvent } from "./RabbitMQ";
 import { redis } from "./Redis";
@@ -42,11 +43,9 @@ export const requestChoices = async ({
   options,
   focused,
 }: RequestChoicesInput) => {
-  const { space, channel, command } = await requireRunnableCommand(
-    user,
-    channelId,
-    commandId,
-  );
+  const { space, channel, command, authorizingIntegrationOwners } =
+    await requireRunnableCommand(user, channelId, commandId);
+  const spaceId = space?.id ?? null;
 
   const target = findSubcommand(command, subcommand);
   const focusedOption = target.options.find(
@@ -67,7 +66,7 @@ export const requestChoices = async ({
       .filter((option) => option !== focusedOption)
       .map((option) => ({ ...option, required: false })),
     options,
-    { spaceId: space.id, channelId: channel.id, userId: user.id },
+    { spaceId, channelId: channel.id, userId: user.id },
   );
   const sentOptions: APIAutocompleteOption[] = [
     ...checkedOptions,
@@ -77,8 +76,9 @@ export const requestChoices = async ({
   return startInteraction({
     userId: user.id,
     applicationId: command.applicationId,
-    spaceId: space.id,
+    spaceId,
     channelId: channel.id,
+    authorizingIntegrationOwners,
     source: {
       type: InteractionType.Autocomplete,
       command: {
@@ -136,6 +136,7 @@ export const sendChoices = async (
   const resolvedChoices = await withEmojis(choices, {
     channelId: interaction.channelId,
     userId: bot.id,
+    permissionUserId: getPermissionUserId(interaction),
   });
 
   if ((await redis.del(interactionKey(token))) === 0)

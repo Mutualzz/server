@@ -27,6 +27,11 @@ router.patch(
   createLimiter(10_000, 50),
   InteractionsController.editReply,
 );
+router.delete(
+  "/:token/replies/:messageId",
+  createLimiter(10_000, 50),
+  InteractionsController.deleteReply,
+);
 router.patch(
   "/:token/message",
   createLimiter(10_000, 50),

@@ -27,7 +27,9 @@ import {
   type APIMessageInteraction,
   type APIPost,
   type APIPrivateUser,
+  type AuthorizingIntegrationOwners,
   ChannelType,
+  getInstallingUserId,
   HttpException,
   HttpStatusCode,
   isThreadChannelType,
@@ -40,7 +42,6 @@ import {
   buildEmbeds,
   emitEvent,
   execNormalized,
-  execNormalizedMany,
   fireAndForgetAll,
   getChannel,
   getMember,
@@ -67,8 +68,11 @@ import {
 import { and, eq, ne, sql } from "drizzle-orm";
 import { messageFlags } from "@mutualzz/bitfield";
 import { createSystemMessage } from "@mutualzz/util/systemUser";
-import { isBlockedBetween } from "@mutualzz/util/blocks.ts";
-import { assertCanDm } from "@mutualzz/util/privacy.ts";
+import {
+  assertDmPrivacy,
+  hasBlockWith,
+  loadOtherRecipientIds,
+} from "@mutualzz/util/dmAccess.ts";
 import {
   contentHasInviteLinks,
   resolveMessageCodedLinks,
@@ -119,6 +123,7 @@ export interface CreateMessageInput extends Pick<
   forumPostStarter?: boolean;
   skipAutoMod?: boolean;
   interaction?: APIMessageInteraction;
+  authorizingIntegrationOwners?: AuthorizingIntegrationOwners;
   components?: APIComponentRow[];
 }
 
@@ -127,6 +132,10 @@ const MAX_POSTGRES_BIGINT = 9223372036854775807n;
 export async function createMessage(input: CreateMessageInput) {
   const user = input.author;
   const { channelId } = input;
+  const installingUserId = getInstallingUserId(
+    input.authorizingIntegrationOwners,
+  );
+  const permissionUserId = installingUserId ?? user.id;
 
   requireNotRestricted(user);
   requireBotForComponents(user, input.components);
@@ -180,7 +189,7 @@ export async function createMessage(input: CreateMessageInput) {
   switch (channel.type) {
     case ChannelType.DM:
     case ChannelType.GroupDM:
-      if (!(await isChannelRecipient(channel.id, user.id))) {
+      if (!(await isChannelRecipient(channel.id, permissionUserId))) {
         throw new HttpException(
           HttpStatusCode.Forbidden,
           "You are not part of this DM Channel",
@@ -188,7 +197,10 @@ export async function createMessage(input: CreateMessageInput) {
       }
       break;
     default:
-      if (channel.spaceId && !(await getMember(channel.spaceId, user.id, true)))
+      if (
+        channel.spaceId &&
+        !(await getMember(channel.spaceId, permissionUserId, true))
+      )
         throw new HttpException(
           HttpStatusCode.Forbidden,
           "You are not a member of this space",
@@ -198,7 +210,7 @@ export async function createMessage(input: CreateMessageInput) {
   if (channel.spaceId) {
     const { permissions } = await requireChannelPermissions({
       channelId: channel.id,
-      userId: user.id,
+      userId: permissionUserId,
       needed: input.forumPostStarter
         ? ["ViewChannel"]
         : ["ViewChannel", "SendMessages"],
@@ -217,7 +229,7 @@ export async function createMessage(input: CreateMessageInput) {
   if (channel.spaceId && attachmentCount > 0)
     await requireChannelPermissions({
       channelId: channel.id,
-      userId: user.id,
+      userId: permissionUserId,
       needed: ["AttachFiles"],
     });
 
@@ -282,6 +294,7 @@ export async function createMessage(input: CreateMessageInput) {
     (await resolveComponentEmojis(input.components, {
       channelId: channel.id,
       userId: user.id,
+      permissionUserId,
     }));
 
   let canUseExternalEmojis = false;
@@ -293,7 +306,7 @@ export async function createMessage(input: CreateMessageInput) {
     try {
       const { permissions } = await requireChannelPermissions({
         channelId: channel.id,
-        userId: user.id,
+        userId: permissionUserId,
         needed: ["UseExternalStickers"],
         mode: "Any",
       });
@@ -314,14 +327,15 @@ export async function createMessage(input: CreateMessageInput) {
     try {
       const { permissions } = await requireChannelPermissions({
         channelId: channel.id,
-        userId: user.id,
+        userId: permissionUserId,
         needed: ["UseExternalEmojis", "EmbedLinks", "MentionEveryone"],
         mode: "Any",
       });
 
       canUseExternalEmojis = permissions.has("UseExternalEmojis");
       canEmbed = permissions.has("EmbedLinks");
-      canMentionEveryone = permissions.has("MentionEveryone");
+      canMentionEveryone =
+        !installingUserId && permissions.has("MentionEveryone");
     } catch {
       canUseExternalEmojis = false;
       canEmbed = false;
@@ -336,18 +350,10 @@ export async function createMessage(input: CreateMessageInput) {
     : null;
 
   if (channel.type === ChannelType.DM || channel.type === ChannelType.GroupDM) {
-    const recipientRows = await execNormalizedMany(
-      db.query.channelRecipientsTable.findMany({
-        where: eq(channelRecipientsTable.channelId, BigInt(channel.id)),
-      }),
-    );
+    const otherIds = await loadOtherRecipientIds(channel.id, permissionUserId);
 
-    const otherRecipients = recipientRows
-      .map((r) => r.userId)
-      .filter((id: string) => id !== user.id);
-
-    for (const otherId of otherRecipients) {
-      if (await isBlockedBetween(user.id, otherId)) {
+    if (await hasBlockWith(permissionUserId, otherIds)) {
+      if (!installingUserId) {
         const sysMsg = await createSystemMessage(
           channelId,
           "You cannot message this person",
@@ -365,17 +371,15 @@ export async function createMessage(input: CreateMessageInput) {
               }),
           },
         ]);
-
-        throw new HttpException(
-          HttpStatusCode.Forbidden,
-          "You cannot message this person",
-        );
       }
 
-      if (channel.type === ChannelType.DM && otherRecipients.length === 1) {
-        await assertCanDm(otherId, user.id);
-      }
+      throw new HttpException(
+        HttpStatusCode.Forbidden,
+        "You cannot message this person",
+      );
     }
+
+    await assertDmPrivacy(channel, permissionUserId, otherIds);
   }
 
   const messageId = BigInt(input.messageId ?? Snowflake.generate());
@@ -494,6 +498,7 @@ export async function createMessage(input: CreateMessageInput) {
         repliedToId: repliedTo ? BigInt(repliedTo.id) : undefined,
         expressionIds: validatedStickerIds,
         interaction: input.interaction,
+        authorizingIntegrationOwners: input.authorizingIntegrationOwners,
         components,
         type: repliedTo ? MessageType.Reply : MessageType.Default,
       })
@@ -522,7 +527,8 @@ export async function createMessage(input: CreateMessageInput) {
     }));
 
   const roleMentionMatches: { type: MentionType; id: string }[] = (
-    mentionSource?.match(/<@&(\d+)>/g) ?? []
+    (!installingUserId && mentionSource?.match(/<@&(\d+)>/g)) ||
+    []
   )
     .map((m) => m.replace(/<@&|>/g, ""))
     .filter((id) => id !== user.id)
@@ -657,10 +663,10 @@ export async function createMessage(input: CreateMessageInput) {
           {
             label: "thread:recordMessage",
             run: async () => {
-              await recordThreadMessage(channel, user.id);
+              await recordThreadMessage(channel, permissionUserId);
               await addMentionedThreadMembers(
                 channel,
-                user.id,
+                permissionUserId,
                 userMentionMatches.map((mention) => String(mention.id)),
               );
             },
@@ -891,7 +897,7 @@ export async function createMessage(input: CreateMessageInput) {
               and(
                 eq(channelRecipientsTable.channelId, BigInt(channel.id)),
                 eq(channelRecipientsTable.closed, true),
-                ne(channelRecipientsTable.userId, BigInt(user.id)),
+                ne(channelRecipientsTable.userId, BigInt(permissionUserId)),
               ),
             );
 
@@ -903,7 +909,7 @@ export async function createMessage(input: CreateMessageInput) {
                 and(
                   eq(channelRecipientsTable.channelId, BigInt(channel.id)),
                   eq(channelRecipientsTable.closed, true),
-                  ne(channelRecipientsTable.userId, BigInt(user.id)),
+                  ne(channelRecipientsTable.userId, BigInt(permissionUserId)),
                 ),
               );
 

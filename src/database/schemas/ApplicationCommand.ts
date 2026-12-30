@@ -1,7 +1,9 @@
 import {
   type APIApplicationCommandOptions,
   ApplicationCommandType,
+  type ApplicationIntegrationType,
   type CommandLocalizations,
+  type InteractionContextType,
 } from "@mutualzz/types";
 import { sql } from "drizzle-orm";
 import {
@@ -56,6 +58,8 @@ export const applicationCommandsTable = pgTable(
     nsfw: boolean().notNull().default(false),
     confirm: boolean().notNull().default(false),
     cooldown: integer().notNull().default(0),
+    integrationTypes: smallint().array().$type<ApplicationIntegrationType[]>(),
+    contexts: smallint().array().$type<InteractionContextType[]>(),
 
     createdAt: timestamp({ withTimezone: true, mode: "date" })
       .notNull()

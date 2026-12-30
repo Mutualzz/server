@@ -1,16 +1,12 @@
 import { localizeCommand } from "@mutualzz/util/commandLocalizations";
-import {
-  applicationBotFlags,
-  BitField,
-  permissionFlags,
-  permissionFlagsMask,
-} from "@mutualzz/bitfield";
-import { applicationBotsTable, db, spaceBansTable } from "@mutualzz/database";
+import { permissionFlags, permissionFlagsMask } from "@mutualzz/bitfield";
+import { db, spaceBansTable } from "@mutualzz/database";
 import { assertNoPermissionEscalation } from "@mutualzz/rest/util";
 import {
   type APIApplicationInstall,
   type APICommandPermissions,
   type APISpaceBotCommands,
+  ApplicationIntegrationType,
   HttpException,
   HttpStatusCode,
 } from "@mutualzz/types";
@@ -30,7 +26,7 @@ import {
   replaceCommandPermissions,
 } from "@mutualzz/util/commandPermissionRules";
 import { announceCommandsUpdate } from "@mutualzz/util/commandUpdates";
-import { isBotAccount } from "@mutualzz/util/bots";
+import { isBotAccount, loadInstallableBot } from "@mutualzz/util/bots";
 import { addBotToSpace } from "@mutualzz/util/botInstall";
 import { canSeeNsfw, isNsfwSpace } from "@mutualzz/util/nsfw";
 import { auditReason, recordSpaceAudit } from "@mutualzz/util/spaceAuditLog";
@@ -45,23 +41,6 @@ import {
 } from "@mutualzz/validators";
 import { and, eq } from "drizzle-orm";
 import type { NextFunction, Request, Response } from "express";
-
-const loadInstallableBot = async (applicationId: string, userId: string) => {
-  const bot = await db.query.applicationBotsTable.findFirst({
-    where: eq(applicationBotsTable.applicationId, BigInt(applicationId)),
-    with: { application: true },
-  });
-  const botUser = bot ? await getUser(applicationId) : null;
-
-  const isPublic =
-    bot && BitField.fromBits(applicationBotFlags, bot.flags).has("Public");
-  const isOwner = bot?.application.ownerId === BigInt(userId);
-
-  if (!bot || !botUser || (!isPublic && !isOwner))
-    throw new HttpException(HttpStatusCode.NotFound, "Bot not found");
-
-  return { bot, botUser };
-};
 
 const requireSpaceBot = async (spaceId: string, applicationId: string) => {
   const [botUser, member] = await Promise.all([
@@ -210,6 +189,7 @@ export default class SpaceBotsController {
         bot: botUser,
         flags: bot.flags.toString(),
         defaultPermissions: bot.defaultPermissions.toString(),
+        integrationTypes: bot.integrationTypes,
       };
 
       res.status(HttpStatusCode.Success).json(install);
@@ -236,7 +216,14 @@ export default class SpaceBotsController {
       if (!space)
         throw new HttpException(HttpStatusCode.NotFound, "Space not found");
 
-      const { botUser } = await loadInstallableBot(applicationId, user.id);
+      const { bot, botUser } = await loadInstallableBot(applicationId, user.id);
+      if (
+        !bot.integrationTypes.includes(ApplicationIntegrationType.SpaceInstall)
+      )
+        throw new HttpException(
+          HttpStatusCode.BadRequest,
+          "This app can't be added to spaces",
+        );
 
       const ban = await db.query.spaceBansTable.findFirst({
         columns: { userId: true },

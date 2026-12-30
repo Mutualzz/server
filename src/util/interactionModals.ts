@@ -8,8 +8,12 @@ import {
   HttpStatusCode,
   InteractionType,
 } from "@mutualzz/types";
-import { canBotViewChannel } from "./applicationCommands";
 import { enforceAutoMod } from "./automod/enforce";
+import {
+  canUseAppIn,
+  getPermissionUserId,
+  type InstalledApp,
+} from "./installedApp";
 import { createFileFolder } from "./interactionFiles";
 import { markAnswered, openUnansweredInteraction } from "./interactionReplies";
 import { INTERACTION_TTL_SECONDS, startInteraction } from "./interactions";
@@ -17,14 +21,12 @@ import { uploadMessageAttachments } from "./messages/attachments";
 import { resolveEmojisIn } from "./messages/componentEmojis";
 import { modalText } from "./messages/componentText";
 import { addModalFiles, checkModalValues } from "./modalValues";
-import { requireChannelPermissions } from "./permissions/channel";
+import { requireChannelAccess } from "./permissions/channelAccess";
 import { requireNotRestricted } from "./permissions/restriction";
 import { emitEvent } from "./RabbitMQ";
 import { redis } from "./Redis";
 
-interface OpenModal {
-  applicationId: string;
-  spaceId: string;
+interface OpenModal extends InstalledApp {
   channelId: string;
   userId: string;
   messageId?: string;
@@ -54,27 +56,36 @@ export const openModal = async (
       "A modal can't open another modal",
     );
 
-  const { id, applicationId, spaceId, channelId, userId, messageId } =
-    interaction;
-  const { channel } = await requireChannelPermissions({
+  const {
+    id,
+    applicationId,
+    spaceId,
     channelId,
-    userId: bot.id,
+    userId,
+    messageId,
+    authorizingIntegrationOwners,
+  } = interaction;
+  const permissionUserId = getPermissionUserId(interaction);
+  const { channel } = await requireChannelAccess({
+    channelId,
+    userId: permissionUserId,
     needed: ["ViewChannel"],
   });
-  await enforceAutoMod({
-    spaceId,
-    author: bot,
-    source: "message",
-    content: modalText(sentModal),
-    channelId,
-    parentChannelId: channel.parentId ?? null,
-  });
+  if (spaceId)
+    await enforceAutoMod({
+      spaceId,
+      author: bot,
+      source: "message",
+      content: modalText(sentModal),
+      channelId,
+      parentChannelId: channel.parentId ?? null,
+    });
 
   const modal: APIModal = {
     ...sentModal,
     fields: await Promise.all(
       sentModal.fields.map((field) =>
-        resolveEmojisIn(field, { channelId, userId: bot.id }),
+        resolveEmojisIn(field, { channelId, userId: bot.id, permissionUserId }),
       ),
     ),
   };
@@ -85,6 +96,7 @@ export const openModal = async (
     channelId,
     userId,
     messageId,
+    authorizingIntegrationOwners,
     modal,
   };
   await saveOpenModal(id, stored);
@@ -128,13 +140,20 @@ export const submitModal = async (
   if (openedModal?.userId !== user.id)
     throw new HttpException(HttpStatusCode.NotFound, "Modal not found");
 
-  const { applicationId, spaceId, channelId, messageId, modal } = openedModal;
-  await requireChannelPermissions({
+  const {
+    applicationId,
+    spaceId,
+    channelId,
+    messageId,
+    authorizingIntegrationOwners,
+    modal,
+  } = openedModal;
+  await requireChannelAccess({
     channelId,
     userId: user.id,
     needed: ["ViewChannel"],
   });
-  if (!(await canBotViewChannel(applicationId, channelId)))
+  if (!(await canUseAppIn(openedModal, channelId)))
     throw new HttpException(HttpStatusCode.NotFound, "Modal not found");
 
   const checkedValues = await checkModalValues(
@@ -155,6 +174,7 @@ export const submitModal = async (
       applicationId,
       spaceId,
       channelId,
+      authorizingIntegrationOwners,
       source: {
         type: InteractionType.Modal,
         modal: { customId: modal.customId, messageId, values },

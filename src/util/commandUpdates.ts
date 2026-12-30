@@ -1,5 +1,12 @@
-import { db, spaceMembersTable } from "@mutualzz/database";
-import type { GatewaySpaceCommandsUpdatePayload } from "@mutualzz/types";
+import {
+  applicationUserInstallsTable,
+  db,
+  spaceMembersTable,
+} from "@mutualzz/database";
+import type {
+  GatewaySpaceCommandsUpdatePayload,
+  GatewayUserCommandsUpdatePayload,
+} from "@mutualzz/types";
 import { eq } from "drizzle-orm";
 import { fireAndForget } from "./fireAndForget";
 import { emitEvent } from "./RabbitMQ";
@@ -42,4 +49,39 @@ export const announceCommandsUpdate = (
         spaceIds ?? (await loadBotSpaceIds(applicationId)),
       ),
     { label: "event:SpaceCommandsUpdate", meta: { applicationId } },
+  );
+
+export const loadInstalledUserIds = async (applicationId: string) => {
+  const installs = await db
+    .select({ userId: applicationUserInstallsTable.userId })
+    .from(applicationUserInstallsTable)
+    .where(
+      eq(applicationUserInstallsTable.applicationId, BigInt(applicationId)),
+    );
+  return installs.map(({ userId }) => String(userId));
+};
+
+const announceToUsers = async (applicationId: string, userIds: string[]) => {
+  const data: GatewayUserCommandsUpdatePayload = { applicationId };
+  for (let i = 0; i < userIds.length; i += EMIT_BATCH_SIZE)
+    await Promise.all(
+      userIds
+        .slice(i, i + EMIT_BATCH_SIZE)
+        .map((userId) =>
+          emitEvent({ event: "UserCommandsUpdate", user_id: userId, data }),
+        ),
+    );
+};
+
+export const announceUserCommandsUpdate = (
+  applicationId: string,
+  userIds?: string[],
+) =>
+  fireAndForget(
+    async () =>
+      announceToUsers(
+        applicationId,
+        userIds ?? (await loadInstalledUserIds(applicationId)),
+      ),
+    { label: "event:UserCommandsUpdate", meta: { applicationId } },
   );

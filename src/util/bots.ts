@@ -1,4 +1,4 @@
-import { BitField, userFlags } from "@mutualzz/bitfield";
+import { applicationBotFlags, BitField, userFlags } from "@mutualzz/bitfield";
 import {
   applicationBotsTable,
   applicationsTable,
@@ -16,6 +16,7 @@ import crypto from "crypto";
 import { eq } from "drizzle-orm";
 import { base64UrlEncode, genRandColor } from "./Common";
 import { fireAndForget } from "./fireAndForget";
+import { getUser } from "./Helpers";
 import { emitEvent } from "./RabbitMQ";
 
 export const generateBotToken = (applicationId: string) =>
@@ -100,8 +101,30 @@ export const toAPIApplicationBot = (
   applicationId: bot.applicationId.toString(),
   flags: bot.flags.toString(),
   defaultPermissions: bot.defaultPermissions.toString(),
+  integrationTypes: bot.integrationTypes,
   spaceLimit: bot.spaceLimit,
+  userLimit: bot.userLimit,
 });
+
+export const loadInstallableBot = async (
+  applicationId: string,
+  userId: string,
+) => {
+  const bot = await db.query.applicationBotsTable.findFirst({
+    where: eq(applicationBotsTable.applicationId, BigInt(applicationId)),
+    with: { application: true },
+  });
+  const botUser = bot ? await getUser(applicationId) : null;
+
+  const isPublic =
+    bot && BitField.fromBits(applicationBotFlags, bot.flags).has("Public");
+  const isOwner = bot?.application.ownerId === BigInt(userId);
+
+  if (!bot || !botUser || (!isPublic && !isOwner))
+    throw new HttpException(HttpStatusCode.NotFound, "Bot not found");
+
+  return { bot, botUser };
+};
 
 export const getBotOwnerId = async (botId: string) => {
   const application = await db.query.applicationsTable.findFirst({

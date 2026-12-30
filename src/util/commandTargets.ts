@@ -7,30 +7,33 @@ import {
   MessageType,
 } from "@mutualzz/types";
 import { and, eq, inArray } from "drizzle-orm";
-import { type ChannelPlace, isSpaceMember } from "./commandOptions";
+import { type CommandPlace, isInPlace } from "./commandOptions";
 import { getUser, publicUserColumns } from "./Helpers";
 import { normalizeJSON } from "./JSON";
 import { hydrateMessagesForResponse } from "./reactions";
 
 export const loadTargetUser = async (
-  { spaceId }: ChannelPlace,
+  place: CommandPlace,
   targetId = "",
 ): Promise<APIUser> => {
-  const user = (await isSpaceMember(spaceId, targetId))
+  const user = (await isInPlace(place, targetId))
     ? await getUser(targetId)
     : null;
   if (!user)
     throw new HttpException(
       HttpStatusCode.BadRequest,
-      "Use this command on a member of this space",
+      place.spaceId === null
+        ? "Use this command on someone in this DM"
+        : "Use this command on a member of this space",
     );
 
   return user;
 };
 
 export const loadTargetMessage = async (
-  { channelId }: ChannelPlace,
+  { channelId }: CommandPlace,
   botId: string,
+  isUserApp: boolean,
   targetId?: string,
 ): Promise<APIMessage> => {
   const message = targetId
@@ -53,5 +56,5 @@ export const loadTargetMessage = async (
     [normalizeJSON(message) as unknown as APIMessage],
     botId,
   );
-  return target;
+  return isUserApp ? { ...target, repliedTo: undefined } : target;
 };

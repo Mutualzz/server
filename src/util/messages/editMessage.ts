@@ -31,12 +31,14 @@ import { and, eq } from "drizzle-orm";
 import { enforceAutoMod } from "../automod/enforce.ts";
 import { requireBotForComponents } from "../bots.ts";
 import { isNsfwChannelId } from "../nsfw";
+import { requireChannelAccess } from "../permissions/channelAccess";
 import { screenEmbeds } from "../nsfwScan/linkPreviewCheck";
 import { resolveComponentEmojis } from "./componentEmojis.ts";
 import { withComponentText } from "./componentText.ts";
 
 interface EditMessageInput {
   author: APIPrivateUser;
+  permissionUserId?: string;
   channelId: string;
   messageId: string;
   content?: string;
@@ -147,9 +149,10 @@ const prepareContent = async (
   channel: APIChannel,
   message: APIMessage,
   userId: string,
+  permissionUserId: string,
   content: string,
 ) => {
-  const allowed = await getContentPermissions(channel, userId);
+  const allowed = await getContentPermissions(channel, permissionUserId);
   const sanitized =
     content &&
     (await sanitizeContent(content, channel, userId, allowed.externalEmojis));
@@ -168,6 +171,7 @@ const prepareContent = async (
 
 export const editMessage = async ({
   author,
+  permissionUserId = author.id,
   channelId,
   messageId,
   content,
@@ -179,12 +183,11 @@ export const editMessage = async ({
   if (!channel)
     throw new HttpException(HttpStatusCode.NotFound, "Channel not found");
 
-  if (channel.spaceId)
-    await requireChannelPermissions({
-      channelId: channel.id,
-      userId: author.id,
-      needed: ["ViewChannel"],
-    });
+  await requireChannelAccess({
+    channelId: channel.id,
+    userId: permissionUserId,
+    needed: ["ViewChannel"],
+  });
 
   const message = await findOwnMessage(channel, messageId, author.id);
 
@@ -219,12 +222,19 @@ export const editMessage = async ({
     (await resolveComponentEmojis(components, {
       channelId: channel.id,
       userId: author.id,
+      permissionUserId,
     }));
 
   const contentChanges =
     content === undefined
       ? {}
-      : await prepareContent(channel, message, author.id, content);
+      : await prepareContent(
+          channel,
+          message,
+          author.id,
+          permissionUserId,
+          content,
+        );
 
   const result = await execNormalized<APIMessage>(
     db

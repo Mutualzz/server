@@ -1,5 +1,13 @@
-import { bigint, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  bigint,
+  integer,
+  pgTable,
+  smallint,
+  text,
+  timestamp,
+} from "drizzle-orm/pg-core";
 import { applicationsTable } from "./Application";
+import { ApplicationIntegrationType } from "@mutualzz/types";
 import { relations, sql } from "drizzle-orm";
 
 export const applicationBotsTable = pgTable("application_bots", {
@@ -17,7 +25,13 @@ export const applicationBotsTable = pgTable("application_bots", {
   defaultPermissions: bigint({ mode: "bigint" })
     .notNull()
     .default(sql`0`),
+  integrationTypes: smallint()
+    .array()
+    .$type<ApplicationIntegrationType[]>()
+    .notNull()
+    .default([ApplicationIntegrationType.SpaceInstall]),
   spaceLimit: integer().notNull().default(100),
+  userLimit: integer().notNull().default(1000),
 
   createdAt: timestamp({ withTimezone: true, mode: "date" })
     .notNull()

@@ -11,7 +11,8 @@ import { openModal, submitModal } from "@mutualzz/util/interactionModals";
 import {
   acknowledgeInteraction,
   deferReply,
-  editEphemeralReply,
+  deleteReply,
+  editReply,
   sendReply,
   updateSourceMessage,
 } from "@mutualzz/util/interactionReplies";
@@ -99,7 +100,20 @@ export default class InteractionsController {
 
       res
         .status(HttpStatusCode.Success)
-        .json(await editEphemeralReply(token, req.user, messageId, changes));
+        .json(await editReply(token, req.user, messageId, changes));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async deleteReply(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { token, messageId } = validateInteractionReplyParams.parse(
+        req.params,
+      );
+
+      await deleteReply(token, req.user, messageId);
+      res.sendStatus(HttpStatusCode.NoContent);
     } catch (error) {
       next(error);
     }

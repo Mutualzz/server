@@ -5,7 +5,7 @@ import type {
   APIMessageComponent,
   APIModalField,
 } from "@mutualzz/types";
-import { requireChannelPermissions } from "../permissions/channel";
+import { requireChannelAccess } from "../permissions/channelAccess";
 import {
   parseReactionEmojiInput,
   validateReactionExpression,
@@ -14,20 +14,21 @@ import {
 interface EmojiPlace {
   channelId: string;
   userId: string;
+  permissionUserId?: string;
 }
 
 export const resolveComponentEmoji = async (
   { id, name }: APIComponentEmoji,
-  { channelId, userId }: EmojiPlace,
+  { channelId, userId, permissionUserId = userId }: EmojiPlace,
 ): Promise<APIComponentEmoji> => {
   if (!id) {
     parseReactionEmojiInput({ type: "unicode", value: name });
     return { name };
   }
 
-  const { channel, permissions } = await requireChannelPermissions({
+  const { channel, permissions } = await requireChannelAccess({
     channelId,
-    userId,
+    userId: permissionUserId,
     needed: ["ViewChannel"],
   });
   const expression = await validateReactionExpression({

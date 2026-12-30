@@ -32,4 +32,5 @@ export * from "./Application";
 export * from "./ApplicationCommand";
 export * from "./ApplicationCommandPermission";
 export * from "./ApplicationBot";
+export * from "./ApplicationUserInstall";
 export * from "./StorageDeletion";

@@ -13,6 +13,9 @@ import {
   type APIModalInteraction,
   type APIInteraction,
   type APIPrivateUser,
+  type AuthorizingIntegrationOwners,
+  getInstallingUserId,
+  InteractionContextType,
   type SentOptionValue,
 } from "@mutualzz/types";
 import { redis } from "./Redis";
@@ -23,7 +26,7 @@ import { requireUsableCommand } from "./applicationCommands";
 import { getThreadMetadataRow } from "./threads";
 import {
   checkCommandOptions,
-  type ChannelPlace,
+  type CommandPlace,
   keepOptionFiles,
 } from "./commandOptions";
 import { reserveCommandCooldown } from "./commandCooldown";
@@ -40,13 +43,14 @@ export interface StoredInteraction {
   id: string;
   type: InteractionType;
   applicationId: string;
-  spaceId: string;
+  spaceId: string | null;
   channelId: string;
   userId: string;
   commandName?: string;
   commandType?: ApplicationCommandType;
   messageId?: string;
   focusedType?: ApplicationCommandOptionType;
+  authorizingIntegrationOwners: AuthorizingIntegrationOwners;
   createdAt: number;
 }
 
@@ -86,8 +90,9 @@ const sourceMessageId = (source: InteractionSource) => {
 interface StartInteractionInput {
   userId: string;
   applicationId: string;
-  spaceId: string;
+  spaceId: string | null;
   channelId: string;
+  authorizingIntegrationOwners: AuthorizingIntegrationOwners;
   source: InteractionSource;
   commandName?: string;
   focusedType?: ApplicationCommandOptionType;
@@ -98,6 +103,7 @@ export const startInteraction = async ({
   applicationId,
   spaceId,
   channelId,
+  authorizingIntegrationOwners,
   source,
   commandName,
   focusedType,
@@ -112,6 +118,11 @@ export const startInteraction = async ({
     spaceId,
     channelId,
     user,
+    context:
+      spaceId === null
+        ? InteractionContextType.PrivateChannel
+        : InteractionContextType.Space,
+    authorizingIntegrationOwners,
     ...source,
   };
 
@@ -126,6 +137,7 @@ export const startInteraction = async ({
     commandType: contextCommandType(source),
     messageId: sourceMessageId(source),
     focusedType,
+    authorizingIntegrationOwners,
     createdAt: Date.now(),
   });
 
@@ -178,7 +190,8 @@ const readCommandData = async (
     targetId,
     files,
   }: Omit<RunCommandInput, "user" | "channelId" | "commandId">,
-  place: ChannelPlace,
+  place: CommandPlace,
+  isUserApp: boolean,
 ): Promise<{
   commandName: string;
   finishData: () => Promise<APICommandInteractionData>;
@@ -195,6 +208,7 @@ const readCommandData = async (
       const targetMessage = await loadTargetMessage(
         place,
         command.applicationId,
+        isUserApp,
         targetId,
       );
       return {
@@ -232,21 +246,21 @@ export const runCommand = async ({
   commandId,
   ...sent
 }: RunCommandInput) => {
-  const { space, channel, command } = await requireRunnableCommand(
-    user,
-    channelId,
-    commandId,
-  );
+  const { space, channel, command, authorizingIntegrationOwners } =
+    await requireRunnableCommand(user, channelId, commandId);
 
-  const { commandName, finishData } = await readCommandData(command, sent, {
-    spaceId: space.id,
-    channelId: channel.id,
-    userId: user.id,
-  });
+  const spaceId = space?.id ?? null;
+
+  const { commandName, finishData } = await readCommandData(
+    command,
+    sent,
+    { spaceId, channelId: channel.id, userId: user.id },
+    getInstallingUserId(authorizingIntegrationOwners) !== null,
+  );
 
   const releaseCooldown = await reserveCommandCooldown(
     command,
-    space.id,
+    spaceId ?? channel.id,
     user.id,
   );
 
@@ -260,8 +274,9 @@ export const runCommand = async ({
     return await startInteraction({
       userId: user.id,
       applicationId: command.applicationId,
-      spaceId: space.id,
+      spaceId,
       channelId: channel.id,
+      authorizingIntegrationOwners,
       source: {
         type: InteractionType.Command,
         command: await finishData(),

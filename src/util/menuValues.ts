@@ -9,7 +9,7 @@ import {
 import {
   type CommandPlace,
   findVisibleChannel,
-  isSpaceMember,
+  isInPlace,
   isSpaceRole,
 } from "./commandOptions";
 
@@ -48,7 +48,7 @@ const isAllowedValue = (
       return menu.options.some((option) => option.value === value);
     case ComponentType.UserMenu:
     case ComponentType.MentionableMenu:
-      return isSpaceMember(place.spaceId, value);
+      return isInPlace(place, value);
     case ComponentType.RoleMenu:
       return isSpaceRole(place.spaceId, value);
     case ComponentType.ChannelMenu:

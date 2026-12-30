@@ -9,12 +9,12 @@ import { redis } from "./Redis";
 
 export const reserveCommandCooldown = async (
   { id, cooldown }: Pick<APIApplicationCommand, "id" | "cooldown">,
-  spaceId: Snowflake,
+  placeId: Snowflake,
   userId: Snowflake,
 ) => {
   if (cooldown === 0) return null;
 
-  const key = `commandCooldown:${spaceId}:${id}:${userId}`;
+  const key = `commandCooldown:${placeId}:${id}:${userId}`;
   if (await redis.set(key, "1", "EX", cooldown, "NX"))
     return async () => {
       await redis.del(key);
